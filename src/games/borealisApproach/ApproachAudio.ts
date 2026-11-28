@@ -280,7 +280,7 @@ const EXPECTED_SFX_CLIP_COUNT = 1;
 const EXPECTED_CLIP_COUNT = EXPECTED_VOICE_CLIP_COUNT + EXPECTED_SFX_CLIP_COUNT;
 
 const ATC_MUTED_STORAGE_KEY = 'muthur_approach_atc_muted_v1';
-const ATC_NOMINAL_OUTPUT_GAIN = 0.125; // -18 dB relative to original radio bus output (calm background ATC under music)
+const ATC_NOMINAL_OUTPUT_GAIN = 0.055; // ~-25 dB output trim so brickwalled VHF bus sits comfortably under music
 
 function readPersistedAtcMuted(): boolean {
   try {
@@ -3091,8 +3091,8 @@ export class ApproachAudio {
       const tClose = tSpeech + speechDur - 0.012;
       const totalDurSec = Math.max(0.34, tClose + 0.095 - now);
 
-      // Gate authentic modulated VHF static bed (0.055–0.068) + micro-crackle ON pre-AGC/shaper
-      const staticLevel = item.urgent ? 0.068 : 0.055;
+      // Gate authentic modulated VHF static bed (0.085–0.115) + micro-crackle ON pre-AGC/shaper
+      const staticLevel = item.urgent ? 0.112 : 0.092;
       this.gateCarrierHiss(tOpen, tClose + 0.062, staticLevel);
 
       const src = ctx.createBufferSource();
@@ -3139,7 +3139,7 @@ export class ApproachAudio {
       const tClose = tOpen + 0.054 + durationSec;
       const totalDurSec = Math.max(0.34, tClose + 0.09 - now);
 
-      this.gateCarrierHiss(tOpen, tClose + 0.058, 0.058);
+      this.gateCarrierHiss(tOpen, tClose + 0.058, 0.095);
       const scheduledCloseSources = this.triggerSquelchClose(tClose, 0.96);
 
       this.activeTx = {
@@ -3214,15 +3214,15 @@ export class ApproachAudio {
 
     // 1. Sharp electromechanical PTT handset relay clack at tOpen
     this.playMechanicalClick(this.radioSquelchInput, startTime, {
-      noiseFreq: 1950,
+      noiseFreq: 2150,
       noiseQ: 1.45,
-      noiseDur: 0.01,
-      noiseAmp: 0.15 * intensity,
-      bodyStartFreq: 820,
+      noiseDur: 0.011,
+      noiseAmp: 0.24 * intensity,
+      bodyStartFreq: 860,
       bodyEndFreq: 260,
-      bodyLpFreq: 1700,
+      bodyLpFreq: 1850,
       bodyDur: 0.014,
-      bodyAmp: 0.11 * intensity,
+      bodyAmp: 0.16 * intensity,
     });
     if (this.radioHandsetInput) {
       // Subtle physical console handset housing clack below the radio HPF cutoff (routed via ATC mute/gain bus)
@@ -3239,28 +3239,28 @@ export class ApproachAudio {
       });
     }
 
-    // 2. Smooth, non-fatiguing VHF squelch break ("kssht") feeding into the military radio bandpass + diode
+    // 2. Punchy, gritty VHF squelch break ("kssht") feeding into the military radio bandpass + diode
     const tBreak = startTime + 0.007;
     const nSrc = ctx.createBufferSource();
     nSrc.buffer = this.whiteNoiseBuffer;
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1750, tBreak);
-    bp.frequency.exponentialRampToValueAtTime(1180, tBreak + 0.046);
-    bp.Q.value = 1.15;
+    bp.frequency.setValueAtTime(1950, tBreak);
+    bp.frequency.exponentialRampToValueAtTime(1260, tBreak + 0.052);
+    bp.Q.value = 1.05;
 
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(0.0001, tBreak);
-    ng.gain.linearRampToValueAtTime(0.18 * intensity, tBreak + 0.004);
-    ng.gain.setValueAtTime(0.13 * intensity, tBreak + 0.016);
-    ng.gain.exponentialRampToValueAtTime(0.0001, tBreak + 0.048);
+    ng.gain.linearRampToValueAtTime(0.32 * intensity, tBreak + 0.003);
+    ng.gain.setValueAtTime(0.24 * intensity, tBreak + 0.018);
+    ng.gain.exponentialRampToValueAtTime(0.0001, tBreak + 0.056);
 
     nSrc.connect(bp);
     bp.connect(ng);
     ng.connect(this.radioSquelchInput);
     this.trackSource(nSrc);
-    nSrc.start(tBreak, Math.random() * 0.7, 0.056);
+    nSrc.start(tBreak, Math.random() * 0.7, 0.064);
   }
 
   private triggerSquelchClose(startTime: number, intensity = 1.0): AudioScheduledSourceNode[] {
@@ -3268,42 +3268,42 @@ export class ApproachAudio {
     if (!this.ctx || !this.radioSquelchInput || !this.whiteNoiseBuffer) return created;
     const ctx = this.ctx;
 
-    // 1. Restrained VHF squelch tail ("kssht")
+    // 1. Unmistakable gritty VHF squelch tail ("kssht")
     const nSrc = ctx.createBufferSource();
     nSrc.buffer = this.whiteNoiseBuffer;
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1240, startTime);
-    bp.frequency.exponentialRampToValueAtTime(1920, startTime + 0.048);
-    bp.Q.value = 1.25;
+    bp.frequency.setValueAtTime(1320, startTime);
+    bp.frequency.exponentialRampToValueAtTime(2280, startTime + 0.056);
+    bp.Q.value = 1.18;
 
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(0.0001, startTime);
-    ng.gain.linearRampToValueAtTime(0.16 * intensity, startTime + 0.004);
-    ng.gain.setValueAtTime(0.12 * intensity, startTime + 0.018);
-    ng.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.052);
+    ng.gain.linearRampToValueAtTime(0.3 * intensity, startTime + 0.004);
+    ng.gain.setValueAtTime(0.22 * intensity, startTime + 0.022);
+    ng.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.062);
 
     nSrc.connect(bp);
     bp.connect(ng);
     ng.connect(this.radioSquelchInput);
     this.trackSource(nSrc);
-    nSrc.start(startTime, Math.random() * 0.7, 0.06);
+    nSrc.start(startTime, Math.random() * 0.7, 0.07);
     created.push(nSrc);
 
     // 2. Electromechanical PTT mic switch release clack + handset thunk (+44ms)
     const tRelease = startTime + 0.044;
     created.push(
       ...this.playMechanicalClick(this.radioSquelchInput, tRelease, {
-        noiseFreq: 1780,
+        noiseFreq: 1920,
         noiseQ: 1.5,
-        noiseDur: 0.009,
-        noiseAmp: 0.15 * intensity,
-        bodyStartFreq: 1180,
-        bodyEndFreq: 400,
-        bodyLpFreq: 1850,
-        bodyDur: 0.014,
-        bodyAmp: 0.11 * intensity,
+        noiseDur: 0.01,
+        noiseAmp: 0.24 * intensity,
+        bodyStartFreq: 1320,
+        bodyEndFreq: 420,
+        bodyLpFreq: 2100,
+        bodyDur: 0.015,
+        bodyAmp: 0.165 * intensity,
       })
     );
     if (this.radioHandsetInput) {
@@ -3461,25 +3461,25 @@ export class ApproachAudio {
     lp2450.frequency.value = 2450;
     lp2450.Q.value = 0.85;
 
-    // 2. Carbon-Mic / Tactical Military Headset Formant Shaping (low-fatigue curve):
-    //    -3.0 dB @ 640 Hz (Q=1.1), +3.2 dB @ 1680 Hz (Q=1.4), +1.0 dB @ 2250 Hz (Q=1.6)
+    // 2. Carbon-Mic / Tactical Military Headset Formant Shaping:
+    //    -3.5 dB @ 640 Hz (Q=1.1), +5.8 dB @ 1680 Hz (Q=1.85), +2.5 dB @ 2250 Hz (Q=2.2)
     const lowMidCut = ctx.createBiquadFilter();
     lowMidCut.type = 'peaking';
     lowMidCut.frequency.value = 640;
     lowMidCut.Q.value = 1.1;
-    lowMidCut.gain.value = -3.0;
+    lowMidCut.gain.value = -3.5;
 
     const tacticalPeak = ctx.createBiquadFilter();
     tacticalPeak.type = 'peaking';
     tacticalPeak.frequency.value = 1680;
-    tacticalPeak.Q.value = 1.4;
-    tacticalPeak.gain.value = 3.2;
+    tacticalPeak.Q.value = 1.85;
+    tacticalPeak.gain.value = 5.8;
 
     const secondaryBite = ctx.createBiquadFilter();
     secondaryBite.type = 'peaking';
     secondaryBite.frequency.value = 2250;
-    secondaryBite.Q.value = 1.6;
-    secondaryBite.gain.value = 1.0;
+    secondaryBite.Q.value = 2.2;
+    secondaryBite.gain.value = 2.5;
 
     // Pre-AGC summing bus so VHF static & crackle duck/pump organically under pilot syllables
     const preAgcSum = ctx.createGain();
@@ -3534,23 +3534,23 @@ export class ApproachAudio {
     this.radioCrackleGain.connect(preAgcSum);
     this.radioCrackleSrc.start();
 
-    // 4. Controlled Military Radio Limiter / AGC (-18 dB, knee 6, ratio 5:1, 3ms atk / 95ms rel)
+    // 4. Aggressive Military Radio Limiter / AGC (-22 dB, knee 4, ratio 8:1, 2ms atk / 85ms rel)
     const agc = ctx.createDynamicsCompressor();
-    agc.threshold.value = -18;
-    agc.knee.value = 6;
-    agc.ratio.value = 5.0;
-    agc.attack.value = 0.003;
-    agc.release.value = 0.095;
+    agc.threshold.value = -22;
+    agc.knee.value = 4;
+    agc.ratio.value = 8.0;
+    agc.attack.value = 0.002;
+    agc.release.value = 0.085;
 
-    // 5. Moderate pre-diode drive -> Warm Asymmetric Diode WaveShaper (makeRadioDiodeCurve(2.2))
+    // 5. Pre-diode drive -> Asymmetric Soft-Hard Diode WaveShaper (makeRadioDiodeCurve(3.1))
     const preDiodeDrive = ctx.createGain();
-    preDiodeDrive.gain.value = 1.45;
+    preDiodeDrive.gain.value = 2.15;
 
     const shaper = ctx.createWaveShaper();
     shaper.curve = this.radioDiodeCurve;
     shaper.oversample = '4x';
 
-    // Post-diode DC blocker & HF harmonic containment (smooths fizz above speech formants)
+    // Post-diode DC blocker & HF harmonic containment (preserves gritty 2nd/3rd harmonics without fizz)
     const postDiodeHp = ctx.createBiquadFilter();
     postDiodeHp.type = 'highpass';
     postDiodeHp.frequency.value = 340;
@@ -3558,8 +3558,8 @@ export class ApproachAudio {
 
     const postDiodeLp = ctx.createBiquadFilter();
     postDiodeLp.type = 'lowpass';
-    postDiodeLp.frequency.value = 2500;
-    postDiodeLp.Q.value = 0.72;
+    postDiodeLp.frequency.value = 2850;
+    postDiodeLp.Q.value = 0.75;
 
     const radioOut = ctx.createGain();
     radioOut.gain.value = 0.92;
@@ -3570,12 +3570,12 @@ export class ApproachAudio {
     this.radioAnalyser.smoothingTimeConstant = 0.55;
     this.radioTimeDomainData = new Float32Array(new ArrayBuffer(this.radioAnalyser.fftSize * 4));
 
-    // Dedicated ATC output attenuator (-18 dB / 0.125x nominal) & smooth ATC mute gate (0.0 when atcMuted)
+    // Dedicated ATC output attenuator (0.055x nominal) & smooth ATC mute gate (0.0 when atcMuted)
     const atcGain = this.atcMuted ? 0 : ATC_NOMINAL_OUTPUT_GAIN;
     this.radioAtcOutputGain = ctx.createGain();
     this.radioAtcOutputGain.gain.value = atcGain;
 
-    // Console handset PTT housing clack sub-bus (shares exact -18 dB / 0.125x attenuation & ATC mute gate)
+    // Console handset PTT housing clack sub-bus (shares exact 0.055x attenuation & ATC mute gate)
     this.radioHandsetInput = ctx.createGain();
     this.radioHandsetInput.gain.value = atcGain;
     if (this.sfxInput) {
@@ -3848,7 +3848,7 @@ export class ApproachAudio {
     }
     this.radioCrackleBuffer = crackleBuf;
 
-    this.radioDiodeCurve = this.makeRadioDiodeCurve(2.2);
+    this.radioDiodeCurve = this.makeRadioDiodeCurve(3.1);
     this.heavySoftClipCurve = this.makeSoftClipCurve(2.6);
   }
 

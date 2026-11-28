@@ -154,6 +154,7 @@ export class MusicManager {
   private pendingFadeInSec = MusicManager.FADE_IN_SEC;
 
   private ducked = false;
+  private duckTargetGain = 1.0;
   private smoothedDuckGain = 1.0;
 
   private rawBuffers = new Map<MusicTrackId, ArrayBuffer>();
@@ -320,30 +321,43 @@ export class MusicManager {
   }
 
   /**
-   * Smoothly ducks music by ~28% (0.72x gain, ~0.12s attack / ~0.45s release) while
+   * Smoothly ducks music (default 0.72x / -28%, ~0.12s attack / ~0.45s release) while
    * VHF/UHF radio transmissions or conflict alarms are active.
+   * Accepts an optional `duckFactor` in `[0.5, 1.0]` (e.g. `0.86` for gentler ATC chatter
+   * vs `0.72` for Conflict Alarms), smoothly transitioning if updated while already ducked.
    */
-  public setVhfDuck(active: boolean): void {
-    const next = Boolean(active);
-    if (next === this.ducked) return;
-    this.ducked = next;
+  public setVhfDuck(active: boolean, duckFactor = MusicManager.DUCK_MULTIPLIER): void {
+    const nextDucked = Boolean(active);
+    const clampedFactor = Number.isFinite(duckFactor)
+      ? Math.max(0.5, Math.min(1.0, duckFactor))
+      : MusicManager.DUCK_MULTIPLIER;
+    const nextTarget = nextDucked ? clampedFactor : 1.0;
+
+    if (nextDucked === this.ducked && Math.abs(nextTarget - this.duckTargetGain) < 0.0005) {
+      return;
+    }
+
+    const duckingDeeper = nextTarget < this.smoothedDuckGain;
+    this.ducked = nextDucked;
+    this.duckTargetGain = nextTarget;
 
     if (this.ctx && this.duckGain) {
       const now = this.ctx.currentTime;
-      const target = next ? MusicManager.DUCK_MULTIPLIER : 1.0;
-      const tau = next ? MusicManager.DUCK_ATTACK_TAU : MusicManager.DUCK_RELEASE_TAU;
+      const tau = duckingDeeper ? MusicManager.DUCK_ATTACK_TAU : MusicManager.DUCK_RELEASE_TAU;
+      const anchor = Math.max(0.5, Math.min(1.0, this.smoothedDuckGain));
       try {
         this.duckGain.gain.cancelScheduledValues(now);
-        this.duckGain.gain.setTargetAtTime(target, now, tau);
+        this.duckGain.gain.setValueAtTime(anchor, now);
+        this.duckGain.gain.setTargetAtTime(nextTarget, now, tau);
       } catch {
         // Ignore automation errors during context teardown
       }
     }
   }
 
-  /** Alias for `setVhfDuck(active)`. */
-  public setDucked(active: boolean): void {
-    this.setVhfDuck(active);
+  /** Alias for `setVhfDuck(active, duckFactor)`. */
+  public setDucked(active: boolean, duckFactor = MusicManager.DUCK_MULTIPLIER): void {
+    this.setVhfDuck(active, duckFactor);
   }
 
   public isDucked(): boolean {
@@ -358,8 +372,11 @@ export class MusicManager {
     const clampedDt = Math.min(0.1, Math.max(0, dt));
 
     // Mirror smooth ducking gain for deterministic diagnostics
-    const duckTarget = this.ducked ? MusicManager.DUCK_MULTIPLIER : 1.0;
-    const duckTau = this.ducked ? MusicManager.DUCK_ATTACK_TAU : MusicManager.DUCK_RELEASE_TAU;
+    const duckTarget = this.duckTargetGain;
+    const duckTau =
+      duckTarget < this.smoothedDuckGain
+        ? MusicManager.DUCK_ATTACK_TAU
+        : MusicManager.DUCK_RELEASE_TAU;
     const duckAlpha = 1 - Math.exp(-clampedDt / duckTau);
     this.smoothedDuckGain += (duckTarget - this.smoothedDuckGain) * duckAlpha;
     if (Math.abs(this.smoothedDuckGain - duckTarget) < 0.0005) {
@@ -527,7 +544,7 @@ export class MusicManager {
     this.ctx = ctx;
 
     const duckGain = ctx.createGain();
-    duckGain.gain.value = this.ducked ? MusicManager.DUCK_MULTIPLIER : 1.0;
+    duckGain.gain.value = this.duckTargetGain;
 
     const musicBusGain = ctx.createGain();
     musicBusGain.gain.value = MusicManager.NOMINAL_GAIN;

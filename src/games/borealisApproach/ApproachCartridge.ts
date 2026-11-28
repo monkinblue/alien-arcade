@@ -1949,15 +1949,15 @@ export class BorealisApproachCartridge implements Cartridge {
     const tutorialState = this.tutorial.getOverlayState(this.sim);
 
     // Program #5 Gameplay Music (`approach-and-trench.mp3`) — strictly during live shift gameplay,
-    // smoothly fading out on Pause/Modals/Briefing/Debrief and ducking ~28% under audible VHF radio
-    // (skipped when ATC is muted) or active Conflict Alert alarms.
+    // smoothly fading out on Pause/Modals/Briefing/Debrief, dipping gently (-14% / 0.86x) for
+    // audible background VHF radio (skipped when ATC is muted) and -28% (0.72x) for Conflict Alarms.
     this.host.music.setGameplayMusicActive(liveShiftAudio, 'approach', {
       fadeInSec: 0.5,
       fadeOutSec: 0.75,
     });
-    this.host.music.setVhfDuck(
-      liveShiftAudio && ((!atcMuted && radioTransmitting) || conflictToneActive)
-    );
+    const shouldDuckMusic =
+      liveShiftAudio && ((!atcMuted && radioTransmitting) || conflictToneActive);
+    this.host.music.setVhfDuck(shouldDuckMusic, conflictToneActive ? 0.72 : 0.86);
 
     ctx.fillStyle = '#030805';
     ctx.fillRect(0, 0, this.viewportWidth, this.viewportHeight);
