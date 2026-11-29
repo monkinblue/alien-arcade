@@ -6,11 +6,14 @@ import {
   SHIFT_PHASES,
   SHIFT_PHASE_BY_ID,
   SPEED_MODE_PROFILES,
+  computeHoldingEntryPlan,
   distanceToRestrictedZoneNm,
   getAlignedWindHeadingDeg,
   getCraftMinTurnRadiusNm,
   getDepartureHeadingDeg,
   getHoldingFixById,
+  getHoldingRacetrackCenterNm,
+  getHoldingRacetrackPerimeterNm,
   getMissedApproachHeadingDeg,
   getRunwayFafNm,
   getRunwayHoldShortNm,
@@ -25,7 +28,10 @@ import {
   normalizeHeadingDeg,
   polylineIntersectsRestrictedZone,
   posToCompassSector,
+  projectOntoHoldingRacetrackNm,
   runwayToLandingZone,
+  sampleHoldingRacetrackNm,
+  samplePolylineAtArcNm,
   segmentIntersectsRestrictedZone,
   segmentNearRestrictedZone,
   shortestHeadingDiffDeg,
@@ -37,6 +43,7 @@ import {
   type ApproachCrtShockwave,
   type ApproachPhase,
   type ApproachPopup,
+  type ApproachTrainingIncident,
   type CommsLogEntry,
   type ConflictPair,
   type DepartureQueueItem,
@@ -147,6 +154,10 @@ export class ApproachSimulation {
   public firstIonStormSpawned = false;
   /** Optional one-time hook fired on the first live Ion Static spawn of a shift. */
   public onFirstIonStorm: ((storm: IonStormCell) => void) | null = null;
+  /** Optional soft-reset hook fired instead of crash explosions/flashes during trainingMode. */
+  public onTrainingIncident: ((incident: ApproachTrainingIncident) => void) | null = null;
+  /** Optional preferred holding fix enforced by Smart Hold during scripted holding drills. */
+  public trainingPreferredHoldFix: HoldingFixId | null = null;
 
   // ICC Safety Seals (3-strikes)
   public safetySeals: number = APPROACH_CONSTANTS.INITIAL_SAFETY_SEALS;
@@ -366,20 +377,70 @@ export class ApproachSimulation {
     if (craft.assignedHoldFix === fixId && craft.holdAltitudeSlot !== null) {
       return craft.holdAltitudeSlot;
     }
-    const used = new Set<number>();
+    const fix = getHoldingFixDef(fixId);
+    const ovalCenter = getHoldingRacetrackCenterNm(fix);
+    const heldSlots = new Set<number>();
+    const exitingSlots = new Set<number>();
     for (const other of this.aircraft) {
+      if (other.id === craft.id) continue;
+      if (other.assignedHoldFix === fixId && other.holdAltitudeSlot !== null) {
+        heldSlots.add(other.holdAltitudeSlot);
+      }
       if (
-        other.id !== craft.id &&
-        other.assignedHoldFix === fixId &&
-        other.holdAltitudeSlot !== null
+        other.exitingHoldFix === fixId &&
+        other.exitingHoldSlot !== null &&
+        distNm(other.x, other.y, ovalCenter.x, ovalCenter.y) <=
+          APPROACH_CONSTANTS.HOLD_EXIT_MIN_RADIUS_NM
       ) {
-        used.add(other.holdAltitudeSlot);
+        exitingSlots.add(other.exitingHoldSlot);
       }
     }
+    // If craft itself is still exiting this same fix and its own shelf is free, reclaim it cleanly
+    if (
+      craft.exitingHoldFix === fixId &&
+      craft.exitingHoldSlot !== null &&
+      !heldSlots.has(craft.exitingHoldSlot) &&
+      !exitingSlots.has(craft.exitingHoldSlot)
+    ) {
+      return craft.exitingHoldSlot;
+    }
+    // First pass: prefer a shelf not held AND not currently being exited nearby
     for (const slot of [0, 1, 2] as const) {
-      if (!used.has(slot)) return slot;
+      if (!heldSlots.has(slot) && !exitingSlots.has(slot)) return slot;
+    }
+    // Second pass: if incoming craft is still >3.5 NM out, exiting bird will clear long before arrival
+    if (distNm(craft.x, craft.y, ovalCenter.x, ovalCenter.y) > 3.5) {
+      for (const slot of [0, 1, 2] as const) {
+        if (!heldSlots.has(slot)) return slot;
+      }
     }
     return null;
+  }
+
+  /**
+   * Preserves vertical altitude separation when a stacked craft is vectored out of a holding fix,
+   * so it holds its shelf until laterally clear of the remaining birds in the pattern.
+   */
+  private recordHoldExitIfNeeded(craft: ApproachAircraft, nextFix: HoldingFixId | null): void {
+    if (craft.assignedHoldFix !== null && craft.holdAltitudeSlot !== null) {
+      if (nextFix === craft.assignedHoldFix) {
+        craft.exitingHoldFix = null;
+        craft.exitingHoldSlot = null;
+        return;
+      }
+      const prevFix = getHoldingFixDef(craft.assignedHoldFix);
+      const prevCenter = getHoldingRacetrackCenterNm(prevFix);
+      if (
+        distNm(craft.x, craft.y, prevCenter.x, prevCenter.y) <=
+        APPROACH_CONSTANTS.HOLD_EXIT_MAX_RADIUS_NM
+      ) {
+        craft.exitingHoldFix = craft.assignedHoldFix;
+        craft.exitingHoldSlot = craft.holdAltitudeSlot;
+      }
+    } else if (nextFix !== null && craft.exitingHoldFix === nextFix) {
+      craft.exitingHoldFix = null;
+      craft.exitingHoldSlot = null;
+    }
   }
 
   /**
@@ -653,13 +714,51 @@ export class ApproachSimulation {
 
   /** Starts a clean interactive Training Mode shift (random schedulers paused, Game Over disabled). */
   public startTrainingSession(): void {
+    this.resetTrainingStepState({ logLine: 'RAPCON TRAINING SIM ACTIVE' });
+  }
+
+  /**
+   * Completely clears all entities, comms, popups, shockwaves, score/streak, conflicts,
+   * and weather/runway state between training drills so ZERO state bleeds across steps.
+   */
+  public resetTrainingStepState(opts?: {
+    primaryRunway?: PrimaryRunwayId;
+    secondaryRunway?: SecondaryRunwayId | null;
+    shiftPhase?: ShiftPhaseId;
+    atisLetter?: string;
+    logLine?: string;
+  }): void {
     this.clearShiftState();
     this.phase = 'ACTIVE_SHIFT';
     this.paused = false;
     this.trainingMode = true;
     this.timeScale = 1.0;
     this.ranked1979Bonus = false;
-    this.pushLog('TRAIN', 'RAPCON TRAINING SIM ACTIVE', 'cyan');
+    this.audioCb.onConflictCleared();
+
+    if (opts?.primaryRunway) {
+      this.primaryRunway = opts.primaryRunway;
+      this.activeRunway = opts.primaryRunway;
+    }
+    if (opts?.secondaryRunway) {
+      this.secondaryRunwayOpen = true;
+      this.activeSecondaryRunway = opts.secondaryRunway;
+    }
+    if (opts?.shiftPhase) {
+      this.shiftPhase = opts.shiftPhase;
+    }
+    if (opts?.atisLetter) {
+      this.atisLetter = opts.atisLetter;
+    }
+    this.windHeadingDeg = getAlignedWindHeadingDeg(
+      this.primaryRunway,
+      this.secondaryRunwayOpen ? this.activeSecondaryRunway : null
+    );
+    this.windDisplayHeadingDeg = this.windHeadingDeg;
+
+    if (opts?.logLine) {
+      this.pushLog('TRAIN', opts.logLine, 'cyan');
+    }
   }
 
   /** Spawns a deterministic aircraft for training scenarios or scripted events. */
@@ -822,6 +921,7 @@ export class ApproachSimulation {
     this.restrictedPenaltyCooldownSec = 0;
     this.trailSampleAccum = 0;
     this.lastTouchdownByZone = {};
+    this.trainingPreferredHoldFix = null;
   }
 
   /**
@@ -901,7 +1001,9 @@ export class ApproachSimulation {
     const endPt = cleaned[cleaned.length - 1];
     const approachDir = this.computeEndingHeadingDeg(craft, cleaned);
 
-    // 1. Check Named RNAV Holding Fixes (KRATO / BOREA / VEXIS) — available for ANY arrival craft!
+    // 1. Check Named RNAV Holding Fixes (KRATO / BOREA / VEXIS) — STRICT FIX-ONLY SNAP (AIM 5-3-8)
+    // Aircraft must target the holding fix beacon (`fix.pos`) directly, then execute the standard
+    // Direct / Teardrop / Parallel entry based on arrival track into the fix.
     for (const fix of AIRFIELD_GEOMETRY.holdingFixes) {
       if (distNm(endPt.x, endPt.y, fix.pos.x, fix.pos.y) <= fix.snapRadiusNm) {
         const availableSlot = this.claimHoldAltitudeSlot(fix.id, craft);
@@ -921,13 +1023,18 @@ export class ApproachSimulation {
           };
         }
         const snapped = [...cleaned.slice(0, -1), { x: fix.pos.x, y: fix.pos.y }];
+        const smoothApproach = this.smoothPathForTurnRadius(craft, snapped);
+        const arrivalHdg = this.computeEndingHeadingDeg(craft, smoothApproach);
+        const entryPlan = computeHoldingEntryPlan(fix, arrivalHdg);
         return withRestrictedFlag({
           valid: true,
           blockedByStorm: false,
           snapKind: 'HOLD_FIX',
           lockedTarget: null,
           holdFix: fix.id,
-          waypoints: this.smoothPathForTurnRadius(craft, snapped),
+          holdEntrySector: entryPlan.sector,
+          holdEntryPath: entryPlan.path,
+          waypoints: smoothApproach,
           snapPoint: { ...fix.pos },
           interceptAngleDeg: null,
         });
@@ -1043,10 +1150,17 @@ export class ApproachSimulation {
       }
     }
 
+    this.recordHoldExitIfNeeded(craft, preview.snapKind === 'HOLD_FIX' ? preview.holdFix : null);
     craft.waypoints = preview.waypoints.map((p) => ({ x: p.x, y: p.y }));
     craft.lockedTarget = preview.lockedTarget;
     craft.assignedHoldFix = preview.holdFix;
     craft.holdAltitudeSlot = claimedHoldSlot;
+    craft.holdTrackArcNm = null;
+    craft.holdEntrySector = null;
+    craft.holdEntryPath = [];
+    craft.holdEntryDistNm = 0;
+    craft.holdEntryLockArcNm = null;
+    craft.holdEntryFadeTimer = 0;
     craft.goAroundTimer = 0;
 
     const pan = clamp(craft.x / Math.max(1, this.airspaceHalfWidthNm), -1, 1);
@@ -1056,28 +1170,39 @@ export class ApproachSimulation {
       const assignedAltFt =
         APPROACH_CONSTANTS.HOLD_STACK_BASE_ALT_FT +
         claimedHoldSlot * APPROACH_CONSTANTS.HOLD_STACK_STEP_ALT_FT;
+      const arrivalHdg =
+        distNm(craft.x, craft.y, fix.pos.x, fix.pos.y) <= 0.55
+          ? craft.headingDeg
+          : this.computeEndingHeadingDeg(craft, craft.waypoints);
+      const entryPlan = computeHoldingEntryPlan(fix, arrivalHdg);
+      craft.holdEntrySector = entryPlan.sector;
+      craft.holdEntryPath = entryPlan.path;
+      craft.holdEntryDistNm = 0;
+      craft.holdEntryLockArcNm = entryPlan.lockArcNm;
+      craft.holdEntryFadeTimer = 0;
       craft.holdLegPhase = 'ENTRY';
       craft.holdLegDistNm = 0;
       craft.holdTurnAccumDeg = 0;
-      if (distNm(craft.x, craft.y, fix.pos.x, fix.pos.y) <= 1.15) {
+      if (distNm(craft.x, craft.y, fix.pos.x, fix.pos.y) <= 0.55) {
         craft.state = 'HOLDING';
-        craft.holdLegPhase = 'TURN_OUTBOUND';
         craft.waypoints = [];
       } else {
         craft.state = 'VECTORING';
       }
       this.audioCb.onHoldEntered(preview.holdFix, craft.callsign);
-      this.setTxCaption(`${craft.callsign}: HOLD ${preview.holdFix} @ ${assignedAltFt}FT`);
+      this.setTxCaption(
+        `${craft.callsign}: HOLD ${preview.holdFix} (${entryPlan.sector}) @ ${assignedAltFt}FT`
+      );
       this.pushLog(
         craft.callsign,
-        `${craft.callsign}, CLIMB MAINTAIN ${assignedAltFt}, PROCEED DIRECT ${preview.holdFix} AND HOLD`,
+        `${craft.callsign}, CLIMB MAINTAIN ${assignedAltFt}, PROCEED DIRECT ${preview.holdFix} AND HOLD (${entryPlan.sector})`,
         'cyan'
       );
       this.spawnPopup(
         fix.pos.x,
         fix.pos.y + 0.9,
         `HOLD ${preview.holdFix}`,
-        `${assignedAltFt} FT · 0.35× FUEL`,
+        `${entryPlan.sector} · ${assignedAltFt} FT`,
         '#44ddbb',
         1.6
       );
@@ -1205,6 +1330,13 @@ export class ApproachSimulation {
     if (openFixes.length === 0) {
       return { ok: false, reason: 'ALL_FULL' };
     }
+    const candidateFixes =
+      this.trainingMode && this.trainingPreferredHoldFix !== null
+        ? (() => {
+            const preferred = openFixes.filter((e) => e.fix.id === this.trainingPreferredHoldFix);
+            return preferred.length > 0 ? preferred : openFixes;
+          })()
+        : openFixes;
 
     const maxX = Math.max(4, this.airspaceHalfWidthNm - 0.5);
     const maxY = Math.max(4, this.airspaceHalfHeightNm - 0.5);
@@ -1220,8 +1352,9 @@ export class ApproachSimulation {
       let best: SmartHoldCandidate | null = null;
       const doglegAngles = [0, 35, -35] as const;
 
-      for (const entry of openFixes) {
+      for (const entry of candidateFixes) {
         const { fix, slot, occCount } = entry;
+        const ovalCenter = getHoldingRacetrackCenterNm(fix);
         const directDist = distNm(craft.x, craft.y, fix.pos.x, fix.pos.y);
         const directHdg =
           directDist > 0.05
@@ -1286,7 +1419,7 @@ export class ApproachSimulation {
             const t = sIdx * stepDt;
             const myPos = this.samplePolylineAtDist(poly, craft.speedNmPerSec * t);
             const myNearFix =
-              distNm(myPos.x, myPos.y, fix.pos.x, fix.pos.y) <=
+              distNm(myPos.x, myPos.y, ovalCenter.x, ovalCenter.y) <=
               APPROACH_CONSTANTS.HOLD_STACK_EXEMPT_RADIUS_NM;
 
             for (const other of this.aircraft) {
@@ -1299,13 +1432,17 @@ export class ApproachSimulation {
                 continue;
               }
               const oPos = this.predictCraftPosAt(other, t);
-              // Vertically separated peers stacked at the destination fix are exempt within 2.8 NM
+              // Vertically separated peers stacked at the destination fix are exempt within stack volume
               if (
                 myNearFix &&
-                other.assignedHoldFix === fix.id &&
-                other.holdAltitudeSlot !== null &&
-                other.holdAltitudeSlot !== slot &&
-                distNm(oPos.x, oPos.y, fix.pos.x, fix.pos.y) <=
+                (other.assignedHoldFix === fix.id || other.exitingHoldFix === fix.id) &&
+                ((other.assignedHoldFix === fix.id &&
+                  other.holdAltitudeSlot !== null &&
+                  other.holdAltitudeSlot !== slot) ||
+                  (other.exitingHoldFix === fix.id &&
+                    other.exitingHoldSlot !== null &&
+                    other.exitingHoldSlot !== slot)) &&
+                distNm(oPos.x, oPos.y, ovalCenter.x, ovalCenter.y) <=
                   APPROACH_CONSTANTS.HOLD_STACK_EXEMPT_RADIUS_NM
               ) {
                 continue;
@@ -1352,6 +1489,13 @@ export class ApproachSimulation {
       APPROACH_CONSTANTS.HOLD_STACK_BASE_ALT_FT +
       chosen.slot * APPROACH_CONSTANTS.HOLD_STACK_STEP_ALT_FT;
 
+    const arrivalHdg =
+      distNm(craft.x, craft.y, chosen.fix.pos.x, chosen.fix.pos.y) <= 0.55
+        ? craft.headingDeg
+        : this.computeEndingHeadingDeg(craft, chosen.waypoints);
+    const entryPlan = computeHoldingEntryPlan(chosen.fix, arrivalHdg);
+
+    this.recordHoldExitIfNeeded(craft, chosen.fix.id);
     craft.lockedTarget = null;
     craft.landingProgress = 0;
     craft.goAroundTimer = 0;
@@ -1360,10 +1504,15 @@ export class ApproachSimulation {
     craft.holdLegPhase = 'ENTRY';
     craft.holdLegDistNm = 0;
     craft.holdTurnAccumDeg = 0;
+    craft.holdTrackArcNm = null;
+    craft.holdEntrySector = entryPlan.sector;
+    craft.holdEntryPath = entryPlan.path;
+    craft.holdEntryDistNm = 0;
+    craft.holdEntryLockArcNm = entryPlan.lockArcNm;
+    craft.holdEntryFadeTimer = 0;
 
-    if (distNm(craft.x, craft.y, chosen.fix.pos.x, chosen.fix.pos.y) <= 1.15) {
+    if (distNm(craft.x, craft.y, chosen.fix.pos.x, chosen.fix.pos.y) <= 0.55) {
       craft.state = 'HOLDING';
-      craft.holdLegPhase = 'TURN_OUTBOUND';
       craft.waypoints = [];
     } else {
       craft.waypoints = chosen.waypoints.map((p) => ({ x: p.x, y: p.y }));
@@ -1371,10 +1520,12 @@ export class ApproachSimulation {
     }
 
     this.audioCb.onHoldEntered(chosen.fix.id, craft.callsign);
-    this.setTxCaption(`${craft.callsign}: HOLD ${chosen.fix.id} @ ${assignedAltFt}FT`);
+    this.setTxCaption(
+      `${craft.callsign}: HOLD ${chosen.fix.id} (${entryPlan.sector}) @ ${assignedAltFt}FT`
+    );
     this.pushLog(
       craft.callsign,
-      `${craft.callsign}, CLIMB MAINTAIN ${assignedAltFt}, PROCEED DIRECT ${chosen.fix.id} AND HOLD`,
+      `${craft.callsign}, CLIMB MAINTAIN ${assignedAltFt}, PROCEED DIRECT ${chosen.fix.id} AND HOLD (${entryPlan.sector})`,
       'cyan'
     );
     this.spawnPopup(
@@ -1416,18 +1567,12 @@ export class ApproachSimulation {
     const travel = other.speedNmPerSec * tSec;
     if (other.state === 'HOLDING' && other.assignedHoldFix) {
       const fix = getHoldingFixDef(other.assignedHoldFix);
-      // Approximate holding orbit bounded near the fix's racetrack center
-      const u = headingDegToUnitVec(other.headingDeg);
-      const px = other.x + u.x * Math.min(travel, 1.8);
-      const py = other.y + u.y * Math.min(travel, 1.8);
-      const dx = px - fix.pos.x;
-      const dy = py - fix.pos.y;
-      const d = Math.hypot(dx, dy);
-      if (d > 2.1) {
-        const s = 2.1 / d;
-        return { x: fix.pos.x + dx * s, y: fix.pos.y + dy * s };
-      }
-      return { x: px, y: py };
+      const startArc =
+        other.holdTrackArcNm !== null
+          ? other.holdTrackArcNm
+          : projectOntoHoldingRacetrackNm(fix, other).sNm;
+      const future = sampleHoldingRacetrackNm(fix, startArc + travel);
+      return { x: future.x, y: future.y };
     }
     if (other.waypoints.length > 0) {
       const poly: Vec2[] = [{ x: other.x, y: other.y }, ...other.waypoints];
@@ -1471,10 +1616,17 @@ export class ApproachSimulation {
     // Capture runway context BEFORE clearing `lockedTarget` so missed approach diverges forward!
     const lockedRwy = explicitRunway ?? landingZoneToRunway(craft.lockedTarget);
 
+    this.recordHoldExitIfNeeded(craft, null);
     craft.waypoints = [];
     craft.lockedTarget = null;
     craft.assignedHoldFix = null;
     craft.holdAltitudeSlot = null;
+    craft.holdTrackArcNm = null;
+    craft.holdEntrySector = null;
+    craft.holdEntryPath = [];
+    craft.holdEntryDistNm = 0;
+    craft.holdEntryLockArcNm = null;
+    craft.holdEntryFadeTimer = 0;
     craft.landingProgress = 0;
     craft.state = 'GO_AROUND';
     craft.goAroundTimer = 3.5;
@@ -2969,9 +3121,17 @@ export class ApproachSimulation {
       lockedTarget: null,
       assignedHoldFix: null,
       holdAltitudeSlot: null,
+      exitingHoldFix: null,
+      exitingHoldSlot: null,
       holdLegPhase: 'ENTRY',
       holdLegDistNm: 0,
       holdTurnAccumDeg: 0,
+      holdTrackArcNm: null,
+      holdEntrySector: null,
+      holdEntryPath: [],
+      holdEntryDistNm: 0,
+      holdEntryLockArcNm: null,
+      holdEntryFadeTimer: 0,
       goAroundTimer: 0,
       inStorm: false,
       inConflict: false,
@@ -3059,6 +3219,17 @@ export class ApproachSimulation {
       const wasInRestricted = craft.inRestrictedZone;
       craft.inRestrictedZone = craft.state !== 'LANDING' && isPointInRestrictedZone(craft.x, craft.y);
       if (craft.inRestrictedZone) {
+        if (this.trainingMode && this.onTrainingIncident) {
+          craft.inRestrictedZone = false;
+          craft.restrictedExposureSec = 0;
+          this.onTrainingIncident({
+            reason: 'RESTRICTED_ZONE',
+            pos: { x: craft.x, y: craft.y },
+            involvedCraftIds: [craft.id],
+            subjectLabel: craft.callsign,
+          });
+          continue;
+        }
         craft.restrictedExposureSec += dt;
         if (!wasInRestricted) {
           if (this.restrictedPenaltyCooldownSec <= 0) {
@@ -3140,7 +3311,56 @@ export class ApproachSimulation {
         }
       }
 
-      // Smooth vertical altitude stacking (3500 / 4500 / 5500 ft @ 280 ft/s) while inbound or holding
+      // Tick smooth post-rail-lock fade-out of the printed AIM 5-3-8 entry track
+      if (craft.holdEntryFadeTimer > 0) {
+        craft.holdEntryFadeTimer = Math.max(0, craft.holdEntryFadeTimer - dt);
+        if (craft.holdEntryFadeTimer <= 0) {
+          craft.holdEntryPath = [];
+          craft.holdEntrySector = null;
+          craft.holdEntryLockArcNm = null;
+          craft.holdEntryDistNm = 0;
+        }
+      }
+
+      // Clear protected hold-exit corridor once laterally clear of the fix and any stacked peers
+      if (craft.exitingHoldFix !== null) {
+        if (craft.state === 'LANDING' || craft.isDeparture) {
+          craft.exitingHoldFix = null;
+          craft.exitingHoldSlot = null;
+        } else {
+          const exitFix = getHoldingFixDef(craft.exitingHoldFix);
+          const exitCenter = getHoldingRacetrackCenterNm(exitFix);
+          const distFromExitFix = distNm(craft.x, craft.y, exitCenter.x, exitCenter.y);
+          if (distFromExitFix >= APPROACH_CONSTANTS.HOLD_EXIT_MAX_RADIUS_NM) {
+            craft.exitingHoldFix = null;
+            craft.exitingHoldSlot = null;
+          } else if (distFromExitFix >= APPROACH_CONSTANTS.HOLD_EXIT_MIN_RADIUS_NM) {
+            let nearSameFixPeer = false;
+            for (const other of this.aircraft) {
+              if (other.id === craft.id || other.state === 'LANDING' || other.isDeparture) continue;
+              if (
+                other.assignedHoldFix === craft.exitingHoldFix ||
+                other.exitingHoldFix === craft.exitingHoldFix
+              ) {
+                if (
+                  distNm(craft.x, craft.y, other.x, other.y) <
+                  APPROACH_CONSTANTS.HOLD_EXIT_PEER_CLEAR_NM
+                ) {
+                  nearSameFixPeer = true;
+                  break;
+                }
+              }
+            }
+            if (!nearSameFixPeer) {
+              craft.exitingHoldFix = null;
+              craft.exitingHoldSlot = null;
+            }
+          }
+        }
+      }
+
+      // Smooth vertical altitude stacking (3500 / 4500 / 5500 ft @ 280 ft/s) while inbound, holding,
+      // OR clearing a holding stack via the protected hold-exit corridor
       if (
         !craft.isDeparture &&
         craft.state !== 'LANDING' &&
@@ -3152,6 +3372,17 @@ export class ApproachSimulation {
           craft.holdAltitudeSlot * APPROACH_CONSTANTS.HOLD_STACK_STEP_ALT_FT;
         const maxDelta = APPROACH_CONSTANTS.HOLD_ALT_CLIMB_RATE_FT_PER_SEC * dt;
         craft.altitudeFt += clamp(targetHoldAlt - craft.altitudeFt, -maxDelta, maxDelta);
+      } else if (
+        !craft.isDeparture &&
+        craft.state !== 'LANDING' &&
+        craft.exitingHoldFix !== null &&
+        craft.exitingHoldSlot !== null
+      ) {
+        const targetExitAlt =
+          APPROACH_CONSTANTS.HOLD_STACK_BASE_ALT_FT +
+          craft.exitingHoldSlot * APPROACH_CONSTANTS.HOLD_STACK_STEP_ALT_FT;
+        const maxDelta = APPROACH_CONSTANTS.HOLD_ALT_CLIMB_RATE_FT_PER_SEC * dt;
+        craft.altitudeFt += clamp(targetExitAlt - craft.altitudeFt, -maxDelta, maxDelta);
       } else if (
         !craft.isDeparture &&
         craft.state !== 'LANDING' &&
@@ -3180,7 +3411,9 @@ export class ApproachSimulation {
         this.stepHoldingPattern(craft, dt);
       } else if (craft.state === 'GO_AROUND') {
         craft.goAroundTimer -= dt;
-        craft.altitudeFt += (3800 - craft.altitudeFt) * Math.min(1, dt * 1.8);
+        if (craft.exitingHoldFix === null) {
+          craft.altitudeFt += (3800 - craft.altitudeFt) * Math.min(1, dt * 1.8);
+        }
         this.stepHeadingMove(craft, dt);
         this.keepInsidePerimeter(craft);
         if (craft.goAroundTimer <= 0) {
@@ -3298,146 +3531,118 @@ export class ApproachSimulation {
   }
 
   /**
-   * Standard Right-Hand Racetrack Holding Pattern around `KRATO` or `VEXIS`.
-   * Outbound-aligned entry (within <= 12° of outboundHdg) transitions directly to OUTBOUND
-   * without spinning an unnecessary extra 360° loop!
+   * True IFR Fix-First Holding Pattern Controller (FAA AIM 5-3-8) + Stage 2 Parametric Rail Lock:
+   * - Stage 1 (AIM 5-3-8 Entry): After crossing `fix.pos`, flies the exact precomputed Direct /
+   *   Teardrop / Parallel entry curve (`craft.holdEntryPath`) printed on the radar scope until
+   *   joining the published right-hand oval tangentially at `holdEntryLockArcNm`.
+   * - Stage 2 (Parametric Rail Lock): Advances `holdTrackArcNm` parametrically along the exact 1:1
+   *   `sampleHoldingRacetrackNm()` curve shared with `ApproachScopeRenderer`, fading out the entry
+   *   track over `HOLD_ENTRY_FADE_SEC` and guaranteeing 0.000 NM steady-state drift across all craft.
    */
   private stepHoldingPattern(craft: ApproachAircraft, dt: number): void {
     const fix = getHoldingFixDef(craft.assignedHoldFix!);
-    const inboundHdg = fix.inboundHeadingDeg;
-    const outboundHdg = normalizeHeadingDeg(inboundHdg + 180);
-    const uIn = headingDegToUnitVec(inboundHdg);
-    const uOut = { x: -uIn.x, y: -uIn.y };
-    const uRight = headingDegToUnitVec(inboundHdg + 90);
     const R = fix.turnRadiusNm;
-    const L = fix.legLengthNm;
-
-    // Published right-hand racetrack turn rate for exact radius R: omega = (v / R) in deg/s
-    const trackTurnRateDeg = (craft.speedNmPerSec / R) * (180 / Math.PI);
+    const perim = getHoldingRacetrackPerimeterNm(fix);
     const stepDist = craft.speedNmPerSec * dt;
+    const trackTurnRateDeg = (craft.speedNmPerSec / Math.max(0.25, R)) * (180 / Math.PI);
 
-    if (craft.holdLegPhase === 'ENTRY') {
-      const dToFix = distNm(craft.x, craft.y, fix.pos.x, fix.pos.y);
-      if (dToFix <= 0.75) {
-        craft.holdLegPhase = 'TURN_OUTBOUND';
-        craft.holdTurnAccumDeg = 0;
+    // Stage 1: Execute exact AIM 5-3-8 Fix-First Entry (`DIRECT` / `TEARDROP` / `PARALLEL`)
+    if (craft.holdTrackArcNm === null) {
+      if (craft.holdEntryPath.length < 2) {
+        const plan = computeHoldingEntryPlan(fix, craft.headingDeg);
+        craft.holdEntrySector = plan.sector;
+        craft.holdEntryPath = plan.path;
+        craft.holdEntryDistNm = 0;
+        craft.holdEntryLockArcNm = plan.lockArcNm;
+        craft.holdEntryFadeTimer = 0;
+      }
+
+      const nextDist = craft.holdEntryDistNm + stepDist;
+      const sample = samplePolylineAtArcNm(craft.holdEntryPath, nextDist);
+      craft.holdEntryDistNm = nextDist;
+
+      const errX = sample.x - craft.x;
+      const errY = sample.y - craft.y;
+      const errDist = Math.hypot(errX, errY);
+      if (errDist <= stepDist * 1.65 + 0.08) {
+        craft.x = sample.x;
+        craft.y = sample.y;
       } else {
-        craft.targetHeadingDeg = vecToHeadingDeg(fix.pos.x - craft.x, fix.pos.y - craft.y);
-        this.stepHeadingMove(craft, dt);
-        return;
-      }
-    }
-
-    if (craft.holdLegPhase === 'TURN_OUTBOUND') {
-      // P0 Outbound-Aligned Entry Fix: if already aligned within <= 12° of outboundHdg, snap & go straight OUTBOUND!
-      if (
-        craft.holdTurnAccumDeg === 0 &&
-        Math.abs(shortestHeadingDiffDeg(craft.headingDeg, outboundHdg)) <= 12
-      ) {
-        craft.headingDeg = outboundHdg;
-        craft.targetHeadingDeg = outboundHdg;
-        craft.holdLegPhase = 'OUTBOUND';
-        craft.holdLegDistNm = stepDist;
-        const u = headingDegToUnitVec(outboundHdg);
-        craft.x += u.x * stepDist;
-        craft.y += u.y * stepDist;
-        return;
+        const move = Math.min(errDist, stepDist * 1.5);
+        craft.x += (errX / errDist) * move;
+        craft.y += (errY / errDist) * move;
       }
 
-      // Strictly RIGHT-HAND (positive clockwise) turn onto outbound heading
-      const remainingRight = normalizeHeadingDeg(outboundHdg - craft.headingDeg);
-      const maxTurn = trackTurnRateDeg * dt;
-      const dTurn = Math.min(maxTurn, remainingRight > 0.5 ? remainingRight : maxTurn);
-      craft.headingDeg = normalizeHeadingDeg(craft.headingDeg + dTurn);
-      craft.targetHeadingDeg = outboundHdg;
-      craft.holdTurnAccumDeg += dTurn;
+      craft.targetHeadingDeg = sample.headingDeg;
+      const hdgDiff = shortestHeadingDiffDeg(craft.headingDeg, sample.headingDeg);
+      const maxEntryTurn = Math.max(craft.turnRateDegPerSec * 1.65, trackTurnRateDeg * 2.2) * dt;
+      if (Math.abs(hdgDiff) <= maxEntryTurn) {
+        craft.headingDeg = sample.headingDeg;
+      } else {
+        craft.headingDeg = normalizeHeadingDeg(
+          craft.headingDeg + Math.sign(hdgDiff) * maxEntryTurn
+        );
+      }
+      craft.holdLegPhase = 'ENTRY';
 
-      const u = headingDegToUnitVec(craft.headingDeg);
-      craft.x += u.x * stepDist;
-      craft.y += u.y * stepDist;
-
-      const newRemaining = normalizeHeadingDeg(outboundHdg - craft.headingDeg);
-      if (
-        newRemaining <= Math.max(4, maxTurn) ||
-        Math.abs(shortestHeadingDiffDeg(craft.headingDeg, outboundHdg)) <= Math.max(3, maxTurn * 0.75)
-      ) {
-        craft.headingDeg = outboundHdg;
-        craft.holdLegPhase = 'OUTBOUND';
-        craft.holdLegDistNm = 0;
+      if (sample.finished) {
+        const lockArc =
+          craft.holdEntryLockArcNm !== null
+            ? craft.holdEntryLockArcNm
+            : projectOntoHoldingRacetrackNm(fix, craft).sNm;
+        craft.holdTrackArcNm = ((lockArc % perim) + perim) % perim;
+        craft.holdLegPhase = sampleHoldingRacetrackNm(fix, craft.holdTrackArcNm).phase;
+        // Fade the printed AIM 5-3-8 entry track out cleanly now that Stage 2 Rail Lock is engaged
+        craft.holdEntryFadeTimer = APPROACH_CONSTANTS.HOLD_ENTRY_FADE_SEC;
       }
       return;
     }
 
-    if (craft.holdLegPhase === 'OUTBOUND') {
-      const outEndX = fix.pos.x + uRight.x * (2 * R) + uOut.x * L;
-      const outEndY = fix.pos.y + uRight.y * (2 * R) + uOut.y * L;
-      craft.targetHeadingDeg = outboundHdg;
-      this.stepHeadingMove(craft, dt);
-      craft.holdLegDistNm += stepDist;
+    // Stage 2: Exact Parametric Rail Tracking — 1:1 glued to the published dashed racetrack oval!
+    const nextArc = (craft.holdTrackArcNm + stepDist) % perim;
+    craft.holdTrackArcNm = nextArc;
+    const pt = sampleHoldingRacetrackNm(fix, nextArc);
 
-      if (craft.holdLegDistNm >= L || distNm(craft.x, craft.y, outEndX, outEndY) <= 0.55) {
-        craft.holdLegPhase = 'TURN_INBOUND';
-        craft.holdTurnAccumDeg = 0;
-      }
-      return;
+    const errX = pt.x - craft.x;
+    const errY = pt.y - craft.y;
+    const errDist = Math.hypot(errX, errY);
+    if (errDist <= stepDist * 1.6 + 0.08) {
+      craft.x = pt.x;
+      craft.y = pt.y;
+    } else {
+      const move = Math.min(errDist, stepDist * 1.45);
+      craft.x += (errX / errDist) * move;
+      craft.y += (errY / errDist) * move;
     }
 
-    if (craft.holdLegPhase === 'TURN_INBOUND') {
-      if (
-        craft.holdTurnAccumDeg === 0 &&
-        Math.abs(shortestHeadingDiffDeg(craft.headingDeg, inboundHdg)) <= 12
-      ) {
-        craft.headingDeg = inboundHdg;
-        craft.targetHeadingDeg = inboundHdg;
-        craft.holdLegPhase = 'INBOUND';
-        craft.holdLegDistNm = 0;
-        const u = headingDegToUnitVec(inboundHdg);
-        craft.x += u.x * stepDist;
-        craft.y += u.y * stepDist;
-        return;
-      }
-
-      // Strictly RIGHT-HAND (positive clockwise) turn back onto inbound heading
-      const remainingRight = normalizeHeadingDeg(inboundHdg - craft.headingDeg);
-      const maxTurn = trackTurnRateDeg * dt;
-      const dTurn = Math.min(maxTurn, remainingRight > 0.5 ? remainingRight : maxTurn);
-      craft.headingDeg = normalizeHeadingDeg(craft.headingDeg + dTurn);
-      craft.targetHeadingDeg = inboundHdg;
-      craft.holdTurnAccumDeg += dTurn;
-
-      const u = headingDegToUnitVec(craft.headingDeg);
-      craft.x += u.x * stepDist;
-      craft.y += u.y * stepDist;
-
-      const newRemaining = normalizeHeadingDeg(inboundHdg - craft.headingDeg);
-      if (
-        newRemaining <= Math.max(4, maxTurn) ||
-        Math.abs(shortestHeadingDiffDeg(craft.headingDeg, inboundHdg)) <= Math.max(3, maxTurn * 0.75)
-      ) {
-        craft.headingDeg = inboundHdg;
-        craft.holdLegPhase = 'INBOUND';
-        craft.holdLegDistNm = 0;
-      }
-      return;
+    craft.targetHeadingDeg = pt.headingDeg;
+    const hdgDiff = shortestHeadingDiffDeg(craft.headingDeg, pt.headingDeg);
+    const maxRailTurn = Math.max(craft.turnRateDegPerSec * 1.6, trackTurnRateDeg * 2.2) * dt;
+    if (Math.abs(hdgDiff) <= maxRailTurn) {
+      craft.headingDeg = pt.headingDeg;
+    } else {
+      craft.headingDeg = normalizeHeadingDeg(craft.headingDeg + Math.sign(hdgDiff) * maxRailTurn);
     }
-
-    // INBOUND leg: home smoothly onto exact published fix coordinates to zero out any drift
-    const dToFix = distNm(craft.x, craft.y, fix.pos.x, fix.pos.y);
-    craft.targetHeadingDeg = vecToHeadingDeg(fix.pos.x - craft.x, fix.pos.y - craft.y);
-    this.stepHeadingMove(craft, dt);
-    if (dToFix <= Math.max(0.45, stepDist * 1.4)) {
-      craft.holdLegPhase = 'TURN_OUTBOUND';
-      craft.holdTurnAccumDeg = 0;
-    }
+    craft.holdLegPhase = pt.phase;
   }
 
   private finishCraftWaypoints(craft: ApproachAircraft): void {
     if (craft.isDeparture) {
       craft.state = 'DEPARTING';
     } else if (craft.assignedHoldFix) {
+      const fix = getHoldingFixDef(craft.assignedHoldFix);
       craft.state = 'HOLDING';
-      craft.holdLegPhase = 'TURN_OUTBOUND';
+      craft.holdLegPhase = 'ENTRY';
       craft.holdTurnAccumDeg = 0;
+      craft.holdTrackArcNm = null;
+      craft.holdEntryDistNm = 0;
+      craft.holdEntryFadeTimer = 0;
+      if (craft.holdEntryPath.length < 2) {
+        const plan = computeHoldingEntryPlan(fix, craft.headingDeg);
+        craft.holdEntrySector = plan.sector;
+        craft.holdEntryPath = plan.path;
+        craft.holdEntryLockArcNm = plan.lockArcNm;
+      }
     } else if (craft.lockedTarget) {
       craft.state = 'ESTABLISHED';
     } else {
@@ -3467,6 +3672,17 @@ export class ApproachSimulation {
   }
 
   private stepWaypointOrHeading(craft: ApproachAircraft, dt: number): void {
+    // True IFR Fix-First Arrival (AIM 5-3-8): transition to Stage 1 entry upon crossing `fix.pos`
+    if (craft.assignedHoldFix !== null && craft.state !== 'HOLDING' && craft.waypoints.length <= 2) {
+      const fix = getHoldingFixDef(craft.assignedHoldFix);
+      if (distNm(craft.x, craft.y, fix.pos.x, fix.pos.y) <= Math.max(0.45, craft.speedNmPerSec * dt * 1.5)) {
+        craft.waypoints = [];
+        this.finishCraftWaypoints(craft);
+        this.stepHoldingPattern(craft, dt);
+        return;
+      }
+    }
+
     // Runtime Anti-Orbit Safety Guard: protect against mid-turn FAST speed jumps
     // or programmatically assigned sharp waypoints falling inside the unreachable turning circle.
     while (craft.waypoints.length > 0) {
@@ -3554,8 +3770,11 @@ export class ApproachSimulation {
       const d = distNm(craft.x, craft.y, targetPos.x, targetPos.y);
 
       // Smooth glideslope descent while established/inbound to locked zone
-      const targetAlt = clamp(d * 380, 200, 3500);
-      craft.altitudeFt += (targetAlt - craft.altitudeFt) * Math.min(1, dt * 2.2);
+      // (hold assigned stack altitude shelf until laterally clear of the holding pattern!)
+      if (craft.exitingHoldFix === null || d <= 2.2) {
+        const targetAlt = clamp(d * 380, 200, 3500);
+        craft.altitudeFt += (targetAlt - craft.altitudeFt) * Math.min(1, dt * 2.2);
+      }
 
       // Promote VECTORING -> ESTABLISHED once aligned near final approach of any locked runway
       const lockedRwy = landingZoneToRunway(craft.lockedTarget);
@@ -3842,7 +4061,9 @@ export class ApproachSimulation {
     }
 
     this.aircraft.splice(index, 1);
-    this.syncShiftPhase(false);
+    if (!this.trainingMode) {
+      this.syncShiftPhase(false);
+    }
   }
 
   /**
@@ -3926,24 +4147,52 @@ export class ApproachSimulation {
       c.state === 'LANDING' ||
       (c.isDeparture && c.departureRollSec < APPROACH_CONSTANTS.DEPARTURE_CA_EXEMPT_SEC);
 
-    // Authentic IFR Vertical Altitude Stacking Exemption:
-    // Two craft sharing the same holding fix, on DIFFERENT altitude slots (1,000+ ft vertical sep),
-    // and both within 2.8 NM of that fix's center are exempt from 2D CA and Collision with each other!
-    const areVerticallyStackedInHold = (a: ApproachAircraft, b: ApproachAircraft): boolean => {
-      if (
-        a.assignedHoldFix === null ||
-        a.assignedHoldFix !== b.assignedHoldFix ||
-        a.holdAltitudeSlot === null ||
-        b.holdAltitudeSlot === null ||
-        a.holdAltitudeSlot === b.holdAltitudeSlot
-      ) {
-        return false;
+    // Authentic IFR Vertical Altitude Stacking & Protected Hold-Exit Exemption:
+    // 1. Two craft sharing the same holding fix on DIFFERENT altitude slots (1,000+ ft vertical sep)
+    //    within 5.4 NM of that fix are exempt from 2D CA and Collision with each other.
+    // 2. When a craft is vectored OUT of a stacked hold, it holds its exit altitude shelf until
+    //    laterally clear (>= 3.4 NM from fix & >= 3.25 NM from same-fix peers, capped at 5.8 NM),
+    //    preserving vertical separation against birds still holding or exiting that same fix on
+    //    different altitude shelves — zero instant collision on release!
+    const getFixSlot = (
+      c: ApproachAircraft,
+      fixId: HoldingFixId
+    ): { slot: HoldAltitudeSlot; exiting: boolean } | null => {
+      if (c.assignedHoldFix === fixId && c.holdAltitudeSlot !== null) {
+        return { slot: c.holdAltitudeSlot, exiting: false };
       }
-      const fix = getHoldingFixDef(a.assignedHoldFix);
-      return (
-        distNm(a.x, a.y, fix.pos.x, fix.pos.y) <= APPROACH_CONSTANTS.HOLD_STACK_EXEMPT_RADIUS_NM &&
-        distNm(b.x, b.y, fix.pos.x, fix.pos.y) <= APPROACH_CONSTANTS.HOLD_STACK_EXEMPT_RADIUS_NM
-      );
+      if (c.exitingHoldFix === fixId && c.exitingHoldSlot !== null) {
+        return { slot: c.exitingHoldSlot, exiting: true };
+      }
+      return null;
+    };
+
+    const areVerticallyStackedInHold = (a: ApproachAircraft, b: ApproachAircraft): boolean => {
+      const candidateFixes: HoldingFixId[] = [];
+      if (a.assignedHoldFix !== null) candidateFixes.push(a.assignedHoldFix);
+      if (a.exitingHoldFix !== null && a.exitingHoldFix !== a.assignedHoldFix) {
+        candidateFixes.push(a.exitingHoldFix);
+      }
+      if (candidateFixes.length === 0) return false;
+
+      for (const fixId of candidateFixes) {
+        const ctxA = getFixSlot(a, fixId);
+        const ctxB = getFixSlot(b, fixId);
+        if (!ctxA || !ctxB || ctxA.slot === ctxB.slot) continue;
+        const fix = getHoldingFixDef(fixId);
+        const ovalCenter = getHoldingRacetrackCenterNm(fix);
+        const radius =
+          ctxA.exiting || ctxB.exiting
+            ? APPROACH_CONSTANTS.HOLD_EXIT_MAX_RADIUS_NM
+            : APPROACH_CONSTANTS.HOLD_STACK_EXEMPT_RADIUS_NM;
+        if (
+          distNm(a.x, a.y, ovalCenter.x, ovalCenter.y) <= radius &&
+          distNm(b.x, b.y, ovalCenter.x, ovalCenter.y) <= radius
+        ) {
+          return true;
+        }
+      }
+      return false;
     };
 
     // Aircraft-vs-Aircraft separation
@@ -4069,6 +4318,44 @@ export class ApproachSimulation {
     involvedCraftIds: number[],
     subjectLabel: string
   ): void {
+    // Soft Training Mishap Intercept: NEVER fire scary crash explosion, red screen flash,
+    // screen shake, CRT glitch, or red MISHAP log during guided training drills!
+    if (this.trainingMode) {
+      this.safetySeals = this.maxSafetySeals;
+      this.conflictActive = false;
+      this.conflictPairs = [];
+      this.minSeparationNm = 99;
+      this.audioCb.onConflictCleared();
+      this.incidentFreezeTimer = 0;
+      this.incidentPos = null;
+      this.incidentReason = null;
+      this.incidentCallout = '';
+
+      if (this.onTrainingIncident) {
+        this.onTrainingIncident({
+          reason,
+          pos: { ...pos },
+          involvedCraftIds: [...involvedCraftIds],
+          subjectLabel,
+        });
+        return;
+      }
+
+      if (involvedCraftIds.length > 0) {
+        const removeSet = new Set(involvedCraftIds);
+        this.aircraft = this.aircraft.filter((c) => !removeSet.has(c.id));
+      }
+      this.spawnPopup(
+        pos.x,
+        pos.y + 0.9,
+        'TRAINING RESET',
+        subjectLabel,
+        '#ffbb44',
+        1.8
+      );
+      return;
+    }
+
     if (involvedCraftIds.length > 0) {
       const removeSet = new Set(involvedCraftIds);
       this.aircraft = this.aircraft.filter((c) => !removeSet.has(c.id));
@@ -4076,11 +4363,7 @@ export class ApproachSimulation {
 
     if (this.antiDoubleStrikeTimer > 0) return;
 
-    if (!this.trainingMode) {
-      this.safetySeals = Math.max(0, this.safetySeals - 1);
-    } else {
-      this.safetySeals = Math.max(1, this.safetySeals);
-    }
+    this.safetySeals = Math.max(0, this.safetySeals - 1);
     this.multiplier = APPROACH_CONSTANTS.CLEAN_MULTIPLIER_MIN;
     this.cleanStreak = 0;
 
@@ -4358,12 +4641,22 @@ export class ApproachSimulation {
     return craft;
   }
 
-  /** Initiates an authentic 10-second Runway Reversal wind-shift advisory countdown immediately. */
-  public triggerRunwayFlipNow(): void {
-    const nextPrimary: PrimaryRunwayId = this.primaryRunway === '27' ? '09' : '27';
+  /** Initiates an authentic Runway Reversal wind-shift advisory countdown immediately. */
+  public triggerRunwayFlipNow(opts?: {
+    countdownSec?: number;
+    nextPrimary?: PrimaryRunwayId;
+    nextSecondary?: SecondaryRunwayId | null;
+    keepSecondary?: boolean;
+  }): void {
+    const nextPrimary: PrimaryRunwayId =
+      opts?.nextPrimary ?? (this.primaryRunway === '27' ? '09' : '27');
     let nextSecondary: SecondaryRunwayId | null = null;
 
-    if (this.secondaryRunwayOpen && this.activeSecondaryRunway !== null) {
+    if (opts?.keepSecondary) {
+      nextSecondary = null;
+    } else if (opts?.nextSecondary !== undefined) {
+      nextSecondary = this.secondaryRunwayOpen ? opts.nextSecondary : null;
+    } else if (this.secondaryRunwayOpen && this.activeSecondaryRunway !== null) {
       // Cycle smoothly through all 4 authentic quartering headwinds (305° -> 125° -> 235° -> 055°):
       // (27,36)->(09,18), (09,18)->(27,18), (27,18)->(09,36), (09,36)->(27,36)
       if (this.primaryRunway === '27' && this.activeSecondaryRunway === '36') {
@@ -4375,17 +4668,22 @@ export class ApproachSimulation {
       }
     }
 
+    const countdown = Math.max(
+      0.5,
+      opts?.countdownSec ?? APPROACH_CONSTANTS.RUNWAY_FLIP_WARNING_SEC
+    );
     this.pendingPrimaryRunway = nextPrimary;
     this.pendingSecondaryRunway = nextSecondary;
     this.pendingRunway = nextPrimary;
-    this.runwayFlipCountdownSec = APPROACH_CONSTANTS.RUNWAY_FLIP_WARNING_SEC;
-    this.runwayFlipFlashTimer = APPROACH_CONSTANTS.RUNWAY_FLIP_WARNING_SEC;
+    this.runwayFlipCountdownSec = countdown;
+    this.runwayFlipFlashTimer = countdown;
 
-    // P0 Fix: Fire audio advisory warning immediately at T-10s!
+    // P0 Fix: Fire audio advisory warning immediately!
     this.audioCb.onRunwayFlipWarning(nextPrimary, nextSecondary);
     const label = nextSecondary ? `RWY ${nextPrimary}+${nextSecondary}` : `RWY ${nextPrimary}`;
-    this.setTxCaption(`${label} ACTIVE IN 10S`);
-    this.pushLog('ATIS', `${label} ACTIVE IN 10S`, 'amber');
+    const secLabel = Math.round(countdown);
+    this.setTxCaption(`${label} ACTIVE IN ${secLabel}S`);
+    this.pushLog('ATIS', `${label} ACTIVE IN ${secLabel}S`, 'amber');
   }
 
   /** Spawns a non-lethal drifting outer-corridor Ion Static cell with 3.0s visible ramp-in. */
@@ -4642,10 +4940,14 @@ export class ApproachSimulation {
   }
 
   /** Spawns an uncontrollable Primary-Only Bogey along verified outer-approach crossing lanes. */
-  public spawnBogeyNow(spawnPos?: Vec2, explicitHeadingDeg?: number): PrimaryBogey {
+  public spawnBogeyNow(
+    spawnPos?: Vec2,
+    explicitHeadingDeg?: number,
+    opts?: { trackCode?: string; silent?: boolean }
+  ): PrimaryBogey {
     const id = this.nextEntityId++;
-    const num = this.nextBogeyNum++;
-    const lane = OUTER_BOGEY_LANES[(num - 1) % OUTER_BOGEY_LANES.length];
+    const num = opts?.trackCode ? this.nextBogeyNum : this.nextBogeyNum++;
+    const lane = OUTER_BOGEY_LANES[(Math.max(1, num) - 1) % OUTER_BOGEY_LANES.length];
     const maxX = Math.max(10, this.airspaceHalfWidthNm - 0.8);
     const maxY = Math.max(10, this.airspaceHalfHeightNm - 0.8);
     const laneStart: Vec2 = {
@@ -4665,7 +4967,7 @@ export class ApproachSimulation {
     const speedKt = 175;
     const bogey: PrimaryBogey = {
       id,
-      trackCode: `PRIM-${String(num).padStart(2, '0')}`,
+      trackCode: opts?.trackCode ?? `PRIM-${String(num).padStart(2, '0')}`,
       x: start.x,
       y: start.y,
       headingDeg: normalizeHeadingDeg(headingDeg),
@@ -4677,7 +4979,9 @@ export class ApproachSimulation {
       sweptHighlight: 1.0,
     };
     this.bogeys.push(bogey);
-    this.pushLog('RADAR', `${bogey.trackCode} — NO XPDR BOGEY`, 'amber');
+    if (!opts?.silent) {
+      this.pushLog('RADAR', `${bogey.trackCode} — NO XPDR BOGEY`, 'amber');
+    }
     if (this.phase === 'ACTIVE_SHIFT' && !this.trainingMode) {
       this.audioCb.onBogeySpawn?.(bogey);
     }

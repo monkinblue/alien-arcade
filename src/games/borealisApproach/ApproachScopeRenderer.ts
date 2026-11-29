@@ -7,21 +7,24 @@ import {
 } from '../../render/chrome';
 import { isCrt1979Typography } from '../../render/theme';
 import type { Vec2, ViewportRect } from '../../types';
-import type { ApproachTutorialOverlayState } from './ApproachHudRenderer';
 import type { ApproachSimulation } from './ApproachSimulation';
 import {
   AIRFIELD_GEOMETRY,
   APPROACH_CONSTANTS,
   HOLD_ALTITUDE_SLOTS_FT,
+  getHoldingRacetrackPerimeterNm,
   getRunwayFafNm,
   getRunwayIlsLengthNm,
   getRunwayIlsOuterNm,
   getRunwayOutwardUnitVec,
   getRunwayThresholdNm,
   headingDegToUnitVec,
+  sampleHoldingRacetrackNm,
   type ActiveRunwayId,
   type ApproachAircraft,
+  type ApproachTutorialOverlayState,
   type DepartureQueueItem,
+  type HoldingEntrySector,
   type HoldingFixDef,
   type IonStormCell,
   type PrimaryBogey,
@@ -239,26 +242,19 @@ export class ApproachScopeRenderer {
 
     // Collect static airfield & alert label boxes so ATC data blocks NEVER occlude them!
     const staticObstacles: PlacedRect[] = [];
+    let tutorialTopObstacle: PlacedRect | null = null;
     if (tutorialState?.active && !tutorialState.graduated) {
-      if (tutorialState.scoringBreakdown) {
-        const cardW = Math.min(844, viewport.width - 24);
-        const cardH = Math.min(486, viewport.height - 24);
-        staticObstacles.push({
-          x: Math.round(viewport.x + (viewport.width - cardW) * 0.5) - 6,
-          y: Math.round(viewport.y + (viewport.height - cardH) * 0.5) - 6,
-          w: cardW + 12,
-          h: cardH + 12,
-        });
-      } else {
-        const cardW = Math.min(780, viewport.width - 24);
-        const cardEstH = tutorialState.showNextButton ? 142 : 114;
-        staticObstacles.push({
-          x: Math.round(viewport.x + (viewport.width - cardW) * 0.5) - 4,
-          y: viewport.y + 4,
-          w: cardW + 8,
-          h: cardEstH,
-        });
-      }
+      const cardW = Math.min(820, viewport.width - 16);
+      const twoRowHeaderEst = isCrt1979Typography() || cardW < 740 ? 18 : 0;
+      const cardEstH = (tutorialState.showNextButton ? 108 : 96) + twoRowHeaderEst;
+      const coachEstH = tutorialState.coachBanner ? 44 : 0;
+      tutorialTopObstacle = {
+        x: Math.round(viewport.x + (viewport.width - cardW) * 0.5) - 6,
+        y: viewport.y + 4,
+        w: cardW + 12,
+        h: cardEstH + coachEstH + 6,
+      };
+      staticObstacles.push(tutorialTopObstacle);
     }
 
     ctx.save();
@@ -331,7 +327,7 @@ export class ApproachScopeRenderer {
     this.drawShockwaveRings(ctx, sim, toPt, pxPerNm);
 
     // 1.10 Interactive Tutorial Scope Guides (pulsing rings + marching vector arrows)
-    if (tutorialState?.active) {
+    if (tutorialState?.active && !tutorialState.graduated) {
       this.drawTutorialScopeGuides(
         ctx,
         tutorialState,
@@ -339,7 +335,8 @@ export class ApproachScopeRenderer {
         toPt,
         pxPerNm,
         timeSec,
-        staticObstacles
+        staticObstacles,
+        tutorialTopObstacle
       );
     }
 
@@ -388,8 +385,8 @@ export class ApproachScopeRenderer {
       this.drawIncidentSpotlight(ctx, sim, viewport, toPt, pxPerNm, timeSec);
     }
 
-    // 1.17 Floating Score & Status Popups (nudged clear of placed ATC Data Blocks!)
-    this.drawPopups(ctx, sim, viewport, toPt, placedDataBlocks);
+    // 1.17 Floating Score & Status Popups (nudged clear of ATC Data Blocks, Static Labels & Directive Bar!)
+    this.drawPopups(ctx, sim, viewport, toPt, placedDataBlocks, staticObstacles, tutorialTopObstacle);
 
     // 1.18 Subtle Rectangular Rim Flash on Seal Breach or Runway Reversal
     if (sim.sealBreachFlashTimer > 0) {
@@ -1335,7 +1332,11 @@ export class ApproachScopeRenderer {
   ): void {
     const pulse = 0.5 + 0.5 * Math.sin(timeSec * 8.5);
     const seenByRunway = new Map<ActiveRunwayId, number>();
-    const highlightDep = Boolean(tutorialState?.highlightDepartureButton);
+    const highlightDep = Boolean(
+      tutorialState?.active &&
+        !tutorialState.graduated &&
+        (tutorialState.highlightDepartureButton || tutorialState.highlightInstrument === 'DEP_QUEUE')
+    );
 
     ctx.save();
     for (const dep of sim.departureQueue) {
@@ -1347,11 +1348,14 @@ export class ApproachScopeRenderer {
       const stackNmY = dep.holdShortPos.y + (isVertRwy ? 0 : idxOnRwy * 0.65);
       const p = toPt(stackNmX, stackNmY);
 
+      const rwyClear = sim.getDepartureRunwayStatus(dep.runway).clear;
       const urgentPulse = dep.urgent && Math.sin(timeSec * 14) > 0;
       const barCol = urgentPulse
         ? THEME.ALERT_RED_STROKE
         : highlightDep
-          ? THEME.ACCENT_CYAN
+          ? rwyClear
+            ? THEME.ACCENT_CYAN
+            : THEME.ACCENT_AMBER_HI
           : THEME.ACCENT_AMBER_HI;
 
       // 1. Glowing Amber FAA Hold-Short Bar (double solid + dashed edge beside runway)
@@ -1376,7 +1380,7 @@ export class ApproachScopeRenderer {
       // 2. Pulsing Hold-Short Halo + Outbound Blip Chevron
       ctx.strokeStyle = urgentPulse
         ? `rgba(255, 82, 54, ${(0.55 + pulse * 0.45).toFixed(3)})`
-        : highlightDep
+        : highlightDep && rwyClear
           ? `rgba(76, 238, 255, ${(0.55 + pulse * 0.45).toFixed(3)})`
           : `rgba(255, 176, 0, ${(0.45 + pulse * 0.45).toFixed(3)})`;
       ctx.lineWidth = highlightDep || dep.urgent ? 2.0 : 1.5;
@@ -1402,7 +1406,16 @@ export class ApproachScopeRenderer {
       ctx.restore();
 
       // 3. Crisp `DEP WAIT` tag pill right beside hold-short position
-      this.drawDepartureWaitTag(ctx, dep, p, isVertRwy, pulse, highlightDep, staticObstacles);
+      this.drawDepartureWaitTag(
+        ctx,
+        dep,
+        p,
+        isVertRwy,
+        pulse,
+        highlightDep,
+        rwyClear,
+        staticObstacles
+      );
     }
     ctx.restore();
   }
@@ -1414,9 +1427,12 @@ export class ApproachScopeRenderer {
     isVertRwy: boolean,
     pulse: number,
     highlightDep: boolean,
+    rwyClear: boolean,
     staticObstacles: PlacedRect[]
   ): void {
-    const tag = `DEP WAIT`;
+    // Keep the hold-short chevron badge concise (`DEP READY` / `DEP WAIT`) so tutorial highlight rings
+    // carrying `CLICK / [D] LAUNCH` never display duplicate stacked labels on RWY hold-short!
+    const tag = highlightDep && rwyClear ? 'DEP READY' : 'DEP WAIT';
     ctx.font = font('micro', 12);
     const tw = Math.ceil(ctx.measureText(tag).width);
     const bw = tw + 10;
@@ -1428,13 +1444,13 @@ export class ApproachScopeRenderer {
       ? pulse > 0.5
         ? 'rgba(116, 18, 10, 0.94)'
         : 'rgba(64, 16, 8, 0.92)'
-      : highlightDep
+      : highlightDep && rwyClear
         ? 'rgba(10, 42, 52, 0.94)'
         : 'rgba(56, 30, 4, 0.92)';
     ctx.fillRect(bx, by, bw, bh);
     ctx.strokeStyle = dep.urgent
       ? THEME.ALERT_RED_STROKE
-      : highlightDep
+      : highlightDep && rwyClear
         ? THEME.ACCENT_CYAN
         : THEME.ACCENT_AMBER;
     ctx.lineWidth = 1.3;
@@ -1444,7 +1460,7 @@ export class ApproachScopeRenderer {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = dep.urgent
       ? '#FFF0EC'
-      : highlightDep
+      : highlightDep && rwyClear
         ? THEME.ACCENT_CYAN
         : THEME.ACCENT_AMBER_HI;
     ctx.fillText(tag, bx + bw * 0.5, by + bh * 0.5 + 0.5);
@@ -1956,32 +1972,13 @@ export class ApproachScopeRenderer {
     const R = fix.turnRadiusNm;
     const L = fix.legLengthNm;
 
+    // 1:1 shared parametric racetrack geometry with ApproachSimulation.stepHoldingPattern
+    const perim = getHoldingRacetrackPerimeterNm(fix);
+    const sampleSteps = 56;
     const ptsNm: Vec2[] = [];
-    const arcSteps = 14;
-
-    const c1 = { x: fix.pos.x + uRight.x * R, y: fix.pos.y + uRight.y * R };
-    for (let i = 0; i <= arcSteps; i++) {
-      const theta = (i / arcSteps) * Math.PI;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-      ptsNm.push({
-        x: c1.x - uRight.x * R * cosT + uIn.x * R * sinT,
-        y: c1.y - uRight.y * R * cosT + uIn.y * R * sinT,
-      });
-    }
-
-    const c2 = {
-      x: fix.pos.x + uOut.x * L + uRight.x * R,
-      y: fix.pos.y + uOut.y * L + uRight.y * R,
-    };
-    for (let i = 0; i <= arcSteps; i++) {
-      const theta = (i / arcSteps) * Math.PI;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-      ptsNm.push({
-        x: c2.x + uRight.x * R * cosT + uOut.x * R * sinT,
-        y: c2.y + uRight.y * R * cosT + uOut.y * R * sinT,
-      });
+    for (let i = 0; i < sampleSteps; i++) {
+      const sample = sampleHoldingRacetrackNm(fix, (i / sampleSteps) * perim);
+      ptsNm.push({ x: sample.x, y: sample.y });
     }
 
     ctx.save();
@@ -2231,11 +2228,59 @@ export class ApproachScopeRenderer {
     toPt: (x: number, y: number) => Vec2,
     pxPerNm: number,
     timeSec: number,
-    staticObstacles: PlacedRect[]
+    staticObstacles: PlacedRect[],
+    tutorialTopObstacle: PlacedRect | null
   ): void {
     const pulse = 0.5 + 0.5 * Math.sin(timeSec * 6.0);
-    const overlapsObstacle = (rect: PlacedRect): boolean =>
-      staticObstacles.some((ob) => rectOverlapArea(rect, ob) > 0);
+    const topSafeY = tutorialTopObstacle ? tutorialTopObstacle.y + tutorialTopObstacle.h + 4 : vp.y + 8;
+
+    // Multi-candidate obstacle-avoiding placer so tutorial callout tags NEVER overlap each other,
+    // airfield labels, or the top directive card!
+    const pickBestLabelRect = (
+      candidates: ReadonlyArray<{ x: number; y: number }>,
+      bw: number,
+      bh: number
+    ): PlacedRect => {
+      const minX = vp.x + 8;
+      const maxX = vp.x + vp.width - bw - 8;
+      const minY = vp.y + 8;
+      const maxY = vp.y + vp.height - bh - 26;
+
+      let best: PlacedRect = {
+        x: Math.max(minX, Math.min(maxX, Math.round(candidates[0]?.x ?? minX))),
+        y: Math.max(minY, Math.min(maxY, Math.round(candidates[0]?.y ?? topSafeY))),
+        w: bw,
+        h: bh,
+      };
+      let bestPenalty = Number.POSITIVE_INFINITY;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const rawX = Math.round(candidates[i].x);
+        const rawY = Math.round(candidates[i].y);
+        const clampedX = Math.max(minX, Math.min(maxX, rawX));
+        const clampedY = Math.max(minY, Math.min(maxY, rawY));
+        const rect: PlacedRect = { x: clampedX, y: clampedY, w: bw, h: bh };
+
+        // Slight preference for earlier candidates when all are overlap-free
+        let penalty = i * 12;
+        penalty += (Math.abs(clampedX - rawX) + Math.abs(clampedY - rawY)) * 18;
+
+        if (tutorialTopObstacle) {
+          const topArea = rectOverlapArea(rect, tutorialTopObstacle);
+          if (topArea > 0) penalty += 20000 + topArea * 20;
+        }
+        for (const ob of staticObstacles) {
+          const area = rectOverlapArea(rect, ob);
+          if (area > 0) penalty += 3600 + area * 6;
+        }
+
+        if (penalty < bestPenalty) {
+          bestPenalty = penalty;
+          best = rect;
+        }
+      }
+      return best;
+    };
 
     ctx.save();
 
@@ -2270,33 +2315,44 @@ export class ApproachScopeRenderer {
         const tw = Math.ceil(ctx.measureText(ring.label).width);
         const bw = tw + 14;
         const bh = 20;
-        const lx = Math.max(vp.x + 8, Math.min(vp.x + vp.width - bw - 8, Math.round(p.x - bw * 0.5)));
-        let ly = Math.max(vp.y + 8, Math.min(vp.y + vp.height - bh - 8, Math.round(p.y - r - 26)));
 
-        // If above-ring placement touches the top Tutorial Directive Card or another pill, flip below ring
-        if (overlapsObstacle({ x: lx, y: ly, w: bw, h: bh })) {
-          const altY = Math.min(vp.y + vp.height - bh - 8, Math.round(p.y + r + 8));
-          if (!overlapsObstacle({ x: lx, y: altY, w: bw, h: bh })) {
-            ly = altY;
-          }
-        }
+        const placed = pickBestLabelRect(
+          [
+            { x: p.x - bw * 0.5, y: p.y - r - bh - 8 }, // Above ring
+            { x: p.x - bw * 0.5, y: p.y + r + 8 }, // Below ring
+            { x: p.x + r + 10, y: p.y - bh * 0.5 }, // Right of ring
+            { x: p.x - r - bw - 10, y: p.y - bh * 0.5 }, // Left of ring
+            { x: p.x - bw * 0.5, y: p.y - r - bh * 2 - 14 }, // Higher above ring (clears runway countdown pills)
+            { x: p.x - bw * 0.5, y: p.y + r + bh + 14 }, // Lower below ring
+            { x: p.x + r * 0.75, y: p.y - r - bh - 6 }, // Upper-right
+            { x: p.x - r * 0.75 - bw, y: p.y + r + 8 }, // Lower-left
+            { x: p.x - bw * 0.5, y: topSafeY }, // Safely pinned beneath top directive bar
+          ],
+          bw,
+          bh
+        );
 
         ctx.fillStyle = 'rgba(4, 18, 22, 0.94)';
-        ctx.fillRect(lx, ly, bw, bh);
+        ctx.fillRect(placed.x, placed.y, placed.w, placed.h);
         ctx.strokeStyle = ring.color;
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(lx + 0.5, ly + 0.5, bw - 1, bh - 1);
+        ctx.strokeRect(placed.x + 0.5, placed.y + 0.5, placed.w - 1, placed.h - 1);
 
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = ring.color;
-        ctx.fillText(ring.label, lx + bw * 0.5, ly + bh * 0.5 + 0.5);
+        ctx.fillText(ring.label, placed.x + placed.w * 0.5, placed.y + placed.h * 0.5 + 0.5);
 
-        staticObstacles.push({ x: lx - 3, y: ly - 3, w: bw + 6, h: bh + 6 });
+        staticObstacles.push({
+          x: placed.x - 3,
+          y: placed.y - 3,
+          w: placed.w + 6,
+          h: placed.h + 6,
+        });
       }
     }
 
-    // 2. Animated marching dashed curved/straight guide vector arrows
+    // 2. Animated marching dashed curved/straight directional drag guide arrows
     for (const arrow of tut.guideArrows) {
       const p0 = toPt(arrow.fromNm.x, arrow.fromNm.y);
       const p1 = toPt(arrow.toNm.x, arrow.toNm.y);
@@ -2310,8 +2366,12 @@ export class ApproachScopeRenderer {
       const px = -uy;
       const py = ux;
 
-      // Subtle graceful bow on longer arrows so the guide feels fluid and readable
-      const bend = len > 90 ? Math.min(28, len * 0.14) : 0;
+      // Subtle graceful bow on longer arrows; flip bow away from top directive bar if bowing upward into it
+      let bend = len > 90 ? Math.min(26, len * 0.13) : 0;
+      const rawMidY = (p0.y + p1.y) * 0.5 + py * bend * 0.5;
+      if (bend !== 0 && rawMidY < topSafeY + 18 && py < 0) {
+        bend = -bend;
+      }
       const ctrlX = (p0.x + p1.x) * 0.5 + px * bend;
       const ctrlY = (p0.y + p1.y) * 0.5 + py * bend;
 
@@ -2329,17 +2389,26 @@ export class ApproachScopeRenderer {
       ctx.globalAlpha = 0.95;
       ctx.lineWidth = 2.5;
       ctx.setLineDash([10, 7]);
-      ctx.lineDashOffset = -timeSec * 48;
+      ctx.lineDashOffset = -timeSec * 52;
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.quadraticCurveTo(ctrlX, ctrlY, p1.x, p1.y);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Origin beacon dot
+      // Origin drag beacon dot + subtle outward pulse ring
+      const originWave = (timeSec * 1.4) % 1;
+      ctx.strokeStyle = arrow.color;
+      ctx.globalAlpha = (1 - originWave) * 0.65;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(p0.x, p0.y, 6 + originWave * 12, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.95;
       ctx.fillStyle = arrow.color;
       ctx.beginPath();
-      ctx.arc(p0.x, p0.y, 4.0 + pulse * 1.5, 0, Math.PI * 2);
+      ctx.arc(p0.x, p0.y, 4.0 + pulse * 1.4, 0, Math.PI * 2);
       ctx.fill();
 
       // Pulsing arrowhead aligned cleanly along curve tangent at endpoint p1
@@ -2364,41 +2433,52 @@ export class ApproachScopeRenderer {
       ctx.restore();
 
       if (arrow.label) {
-        // Evaluate quadratic curve midpoint (t = 0.5)
-        const midX = 0.25 * p0.x + 0.5 * ctrlX + 0.25 * p1.x;
-        const midY = 0.25 * p0.y + 0.5 * ctrlY + 0.25 * p1.y;
+        const evalQuad = (t: number): Vec2 => {
+          const mt = 1 - t;
+          return {
+            x: mt * mt * p0.x + 2 * mt * t * ctrlX + t * t * p1.x,
+            y: mt * mt * p0.y + 2 * mt * t * ctrlY + t * t * p1.y,
+          };
+        };
+        const m50 = evalQuad(0.5);
+        const m35 = evalQuad(0.35);
+        const m65 = evalQuad(0.65);
+
         ctx.font = font('micro', 12);
         const tw = Math.ceil(ctx.measureText(arrow.label).width);
         const bw = tw + 14;
         const bh = 20;
-        const lx = Math.max(
-          vp.x + 8,
-          Math.min(vp.x + vp.width - bw - 8, Math.round(midX - bw * 0.5))
-        );
-        let ly = Math.max(
-          vp.y + 8,
-          Math.min(vp.y + vp.height - bh - 8, Math.round(midY - bh - 8))
-        );
 
-        if (overlapsObstacle({ x: lx, y: ly, w: bw, h: bh })) {
-          const altY = Math.min(vp.y + vp.height - bh - 8, Math.round(midY + 12));
-          if (!overlapsObstacle({ x: lx, y: altY, w: bw, h: bh })) {
-            ly = altY;
-          }
-        }
+        const placed = pickBestLabelRect(
+          [
+            { x: m50.x - bw * 0.5, y: m50.y - bh - 8 },
+            { x: m50.x - bw * 0.5, y: m50.y + 10 },
+            { x: m35.x - bw * 0.5, y: m35.y - bh - 8 },
+            { x: m35.x - bw * 0.5, y: m35.y + 10 },
+            { x: m65.x - bw * 0.5, y: m65.y - bh - 8 },
+            { x: m65.x - bw * 0.5, y: m65.y + 10 },
+          ],
+          bw,
+          bh
+        );
 
         ctx.fillStyle = 'rgba(4, 18, 22, 0.94)';
-        ctx.fillRect(lx, ly, bw, bh);
+        ctx.fillRect(placed.x, placed.y, placed.w, placed.h);
         ctx.strokeStyle = arrow.color;
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(lx + 0.5, ly + 0.5, bw - 1, bh - 1);
+        ctx.strokeRect(placed.x + 0.5, placed.y + 0.5, placed.w - 1, placed.h - 1);
 
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillText(arrow.label, lx + bw * 0.5, ly + bh * 0.5 + 0.5);
+        ctx.fillText(arrow.label, placed.x + placed.w * 0.5, placed.y + placed.h * 0.5 + 0.5);
 
-        staticObstacles.push({ x: lx - 3, y: ly - 3, w: bw + 6, h: bh + 6 });
+        staticObstacles.push({
+          x: placed.x - 3,
+          y: placed.y - 3,
+          w: placed.w + 6,
+          h: placed.h + 6,
+        });
       }
     }
 
@@ -2414,6 +2494,21 @@ export class ApproachScopeRenderer {
     toPt: (x: number, y: number) => Vec2,
     timeSec: number
   ): void {
+    // Auto-printed AIM 5-3-8 IFR Entry Track: stays visible while inbound to fix, while executing
+    // Stage 1 entry, and fades smoothly over HOLD_ENTRY_FADE_SEC once Stage 2 Rail Lock engages!
+    if (craft.holdEntryPath.length >= 2 && craft.holdEntrySector && craft.state !== 'LANDING') {
+      const isFading = craft.holdTrackArcNm !== null && craft.holdEntryFadeTimer > 0;
+      const fadeAlpha = isFading
+        ? Math.max(0, Math.min(1, craft.holdEntryFadeTimer / APPROACH_CONSTANTS.HOLD_ENTRY_FADE_SEC))
+        : 1;
+      const executingEntry = craft.state === 'HOLDING' && craft.holdTrackArcNm === null;
+      this.drawHoldEntryTrack(ctx, craft.holdEntryPath, craft.holdEntrySector, toPt, timeSec, {
+        isPreview: false,
+        progressNm: executingEntry ? craft.holdEntryDistNm : isFading ? 999 : 0,
+        fadeAlpha,
+      });
+    }
+
     if (craft.waypoints.length === 0 || craft.state === 'LANDING') return;
 
     const isLocked = craft.lockedTarget !== null;
@@ -2585,6 +2680,186 @@ export class ApproachScopeRenderer {
         lastNodeNm = cumNm[i];
       }
     }
+
+    ctx.restore();
+  }
+
+  /**
+   * Auto-prints an AIM 5-3-8 IFR Holding Pattern Entry trajectory (`DIRECT`, `TEARDROP`, or
+   * `PARALLEL`) on the radar scope — used identically for Live Drag Preview and Active Entry
+   * Execution (dimming already-flown arc and fading smoothly once Stage 2 Rail Lock engages).
+   */
+  private drawHoldEntryTrack(
+    ctx: CanvasRenderingContext2D,
+    pathNm: readonly Vec2[],
+    sector: HoldingEntrySector,
+    toPt: (x: number, y: number) => Vec2,
+    timeSec: number,
+    opts: { isPreview: boolean; progressNm: number; fadeAlpha: number }
+  ): void {
+    if (pathNm.length < 2 || opts.fadeAlpha <= 0.01) return;
+
+    const crt1979 = isCrt1979Typography();
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 8.5);
+    const screenPts = pathNm.map((pt) => toPt(pt.x, pt.y));
+
+    const cumNm: number[] = [0];
+    for (let i = 1; i < pathNm.length; i++) {
+      cumNm.push(
+        cumNm[i - 1] + Math.hypot(pathNm[i].x - pathNm[i - 1].x, pathNm[i].y - pathNm[i - 1].y)
+      );
+    }
+    const totalNm = cumNm[cumNm.length - 1];
+    if (totalNm < 0.05) return;
+
+    const baseCol =
+      sector === 'TEARDROP'
+        ? crt1979
+          ? '#92FFF0'
+          : '#5CEEFF'
+        : sector === 'PARALLEL'
+          ? crt1979
+            ? '#FFE08A'
+            : '#FFCC66'
+          : crt1979
+            ? '#A4FFE6'
+            : '#7EF0D0';
+
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    const splitIdx =
+      opts.progressNm > 0.02
+        ? Math.min(
+            screenPts.length - 1,
+            cumNm.findIndex((d) => d >= opts.progressNm)
+          )
+        : 0;
+    const remStart = splitIdx < 0 ? screenPts.length - 1 : splitIdx;
+
+    // 1. Subtle faded trail for the already-flown portion of the entry maneuver
+    if (remStart > 0) {
+      ctx.save();
+      ctx.globalAlpha = opts.fadeAlpha * 0.24;
+      ctx.strokeStyle = baseCol;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath();
+      ctx.moveTo(screenPts[0].x, screenPts[0].y);
+      for (let i = 1; i <= remStart; i++) {
+        ctx.lineTo(screenPts[i].x, screenPts[i].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Luminous printed curve for the remaining / previewed entry maneuver
+    if (remStart < screenPts.length - 1) {
+      ctx.save();
+      ctx.globalAlpha = opts.fadeAlpha * (opts.isPreview ? 0.30 : 0.20);
+      ctx.strokeStyle = baseCol;
+      ctx.lineWidth = opts.isPreview ? 5.6 : 4.2;
+      ctx.beginPath();
+      ctx.moveTo(screenPts[remStart].x, screenPts[remStart].y);
+      for (let i = remStart + 1; i < screenPts.length; i++) {
+        ctx.lineTo(screenPts[i].x, screenPts[i].y);
+      }
+      ctx.stroke();
+
+      ctx.globalAlpha = opts.fadeAlpha * (opts.isPreview ? 0.88 + pulse * 0.12 : 0.78);
+      ctx.strokeStyle = baseCol;
+      ctx.lineWidth = opts.isPreview ? 2.1 : 1.7;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(screenPts[remStart].x, screenPts[remStart].y);
+      for (let i = remStart + 1; i < screenPts.length; i++) {
+        ctx.lineTo(screenPts[i].x, screenPts[i].y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Directional chevrons along the remaining entry curve (shows right/left turn flow clearly)
+      ctx.lineWidth = 1.45;
+      let nextChevNm = Math.max(opts.progressNm + 0.65, 0.95);
+      for (let i = 1; i < pathNm.length; i++) {
+        const s0 = cumNm[i - 1];
+        const s1 = cumNm[i];
+        const segNm = s1 - s0;
+        if (segNm < 1e-4) continue;
+        while (nextChevNm <= s1 && nextChevNm <= totalNm - 0.35) {
+          const t = (nextChevNm - s0) / segNm;
+          const prev = screenPts[i - 1];
+          const cur = screenPts[i];
+          const dx = cur.x - prev.x;
+          const dy = cur.y - prev.y;
+          const segPx = Math.hypot(dx, dy);
+          if (segPx >= 2) {
+            const mx = prev.x + dx * t;
+            const my = prev.y + dy * t;
+            const ux = dx / segPx;
+            const uy = dy / segPx;
+            const px = -uy;
+            const py = ux;
+            ctx.beginPath();
+            ctx.moveTo(mx - ux * 3.8 + px * 3.2, my - uy * 3.8 + py * 3.2);
+            ctx.lineTo(mx + ux * 3.4, my + uy * 3.4);
+            ctx.lineTo(mx - ux * 3.8 - px * 3.2, my - uy * 3.8 - py * 3.2);
+            ctx.stroke();
+          }
+          nextChevNm += 1.65;
+        }
+      }
+
+      // Crisp small join ring where Stage 2 Parametric Rail Lock engages
+      const endSp = screenPts[screenPts.length - 1];
+      ctx.fillStyle = baseCol;
+      ctx.beginPath();
+      ctx.arc(endSp.x, endSp.y, opts.isPreview ? 3.1 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 3. Subtle compact AIM 5-3-8 sector tag (`DIRECT` / `TEARDROP` / `PARALLEL`) anchored at the
+    //    outermost apex of the entry curve (pushed cleanly away from the fix beacon & `[X/3]` pill!)
+    const fixSp = screenPts[0];
+    let apexSp = screenPts[Math.floor(screenPts.length * 0.5)];
+    let bestApexScore = -Infinity;
+    for (let i = 2; i < screenPts.length - 1; i++) {
+      const sp = screenPts[i];
+      const dx = sp.x - fixSp.x;
+      const dy = sp.y - fixSp.y;
+      const d = Math.hypot(dx, dy);
+      // Avoid the `[X/3]` + `3.5K` stack badge box sitting directly below `fixSp` (dy in 4..44, |dx| < 52)
+      const inFixPillZone = Math.abs(dx) < 54 && dy > 2 && dy < 48;
+      const score = d - (inFixPillZone ? 60 : 0);
+      if (score > bestApexScore) {
+        bestApexScore = score;
+        apexSp = sp;
+      }
+    }
+    const outDx = apexSp.x - fixSp.x;
+    const outDy = apexSp.y - fixSp.y;
+    const outLen = Math.max(1, Math.hypot(outDx, outDy));
+    ctx.save();
+    ctx.globalAlpha = opts.fadeAlpha * (opts.isPreview ? 0.96 : 0.86);
+    ctx.font = font('micro', 10);
+    const tagW = Math.ceil(ctx.measureText(sector).width) + 10;
+    const tagH = 14;
+    const padX = (outDx / outLen) * (tagW * 0.42 + 8);
+    const padY = (outDy / outLen) * (tagH * 0.5 + 9);
+    const tx = Math.round(apexSp.x + padX - tagW * 0.5);
+    const ty = Math.round(apexSp.y + padY - tagH * 0.5);
+    ctx.fillStyle = 'rgba(4, 18, 20, 0.88)';
+    ctx.fillRect(tx, ty, tagW, tagH);
+    ctx.strokeStyle = baseCol;
+    ctx.lineWidth = 1.0;
+    ctx.strokeRect(tx + 0.5, ty + 0.5, tagW - 1, tagH - 1);
+    ctx.fillStyle = baseCol;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(sector, tx + tagW * 0.5, ty + tagH * 0.5 + 0.5);
+    ctx.restore();
 
     ctx.restore();
   }
@@ -2812,6 +3087,18 @@ export class ApproachScopeRenderer {
       );
       extraPillOffset = ringR + 38;
     } else if (isHoldSnap && preview?.holdFix) {
+      // Auto-print the exact projected AIM 5-3-8 entry maneuver BEFORE releasing the drag!
+      if (preview.holdEntryPath && preview.holdEntryPath.length >= 2 && preview.holdEntrySector) {
+        this.drawHoldEntryTrack(
+          ctx,
+          preview.holdEntryPath,
+          preview.holdEntrySector,
+          toPt,
+          timeSec,
+          { isPreview: true, progressNm: 0, fadeAlpha: 1 }
+        );
+      }
+
       const occ = sim.getFixStackOccupancy(preview.holdFix);
       const ringR = Math.max(12, 0.58 * pxPerNm) + pulse * 3;
       ctx.strokeStyle = '#7EF0D0';
@@ -2819,12 +3106,13 @@ export class ApproachScopeRenderer {
       ctx.beginPath();
       ctx.arc(anchorPt.x, anchorPt.y, ringR, 0, Math.PI * 2);
       ctx.stroke();
+      const sectorPrefix = preview.holdEntrySector ? `${preview.holdEntrySector} · ` : '';
       this.drawCursorCalloutPill(
         ctx,
         vp,
         anchorPt.x,
         anchorPt.y - ringR - 14,
-        `0.35× FUEL · STACK ${occ.count}/${occ.max}`,
+        `${sectorPrefix}0.35× · STACK ${occ.count}/${occ.max}`,
         'cyan'
       );
       extraPillOffset = ringR + 38;
@@ -3369,17 +3657,20 @@ export class ApproachScopeRenderer {
       else destShort = 'ANY PAD';
 
       const isHolding = craft.state === 'HOLDING' && craft.assignedHoldFix !== null;
+      const isExitingHold =
+        !isHolding && craft.exitingHoldFix !== null && craft.exitingHoldSlot !== null;
+      const activeHoldSlot = isHolding ? craft.holdAltitudeSlot : isExitingHold ? craft.exitingHoldSlot : null;
       const holdAltFt =
-        craft.holdAltitudeSlot !== null
-          ? HOLD_ALTITUDE_SLOTS_FT[craft.holdAltitudeSlot] ??
+        activeHoldSlot !== null
+          ? HOLD_ALTITUDE_SLOTS_FT[activeHoldSlot] ??
             APPROACH_CONSTANTS.HOLD_STACK_BASE_ALT_FT +
-              craft.holdAltitudeSlot * APPROACH_CONSTANTS.HOLD_STACK_STEP_ALT_FT
+              activeHoldSlot * APPROACH_CONSTANTS.HOLD_STACK_STEP_ALT_FT
           : Math.round(craft.altitudeFt / 100) * 100;
       const holdFlTag = `FL${Math.round(holdAltFt / 100)}`;
 
       // Line 1:
       // - In Ion Static: `<CALLSIGN> | RF JAM`
-      // - While Holding: `<CALLSIGN> | FL35` (or FL45/FL55)
+      // - While Holding or Clearing a Hold Stack: `<CALLSIGN> | FL35` (or FL45/FL55)
       // - Normal: `<CALLSIGN> | <SPD>KT[↓/↑]` (with `✚` prefix on MEDEVAC!)
       const callsignLabel = craft.isMedevac
         ? `${SEMIOTIC_ICONS.CROSS} ${craft.callsign}`
@@ -3390,6 +3681,8 @@ export class ApproachScopeRenderer {
         line1Prefix = `${callsignLabel} | RF JAM`;
       } else if (isHolding) {
         line1Prefix = `${callsignLabel} | ${holdFlTag}`;
+      } else if (isExitingHold) {
+        line1Prefix = `${callsignLabel} | ${holdFlTag}·CLR`;
       } else {
         line1Prefix = `${callsignLabel} | `;
         speedSuffix =
@@ -3773,10 +4066,13 @@ export class ApproachScopeRenderer {
     sim: ApproachSimulation,
     vp: ViewportRect,
     toPt: (x: number, y: number) => Vec2,
-    placedDataBlocks: readonly PlacedRect[]
+    placedDataBlocks: readonly PlacedRect[],
+    staticObstacles: readonly PlacedRect[],
+    tutorialTopObstacle: PlacedRect | null
   ): void {
     if (sim.popups.length === 0) return;
-    const occupied: PlacedRect[] = [...placedDataBlocks];
+    const occupied: PlacedRect[] = [...placedDataBlocks, ...staticObstacles];
+    const minTopY = tutorialTopObstacle ? tutorialTopObstacle.y + tutorialTopObstacle.h + 14 : vp.y + 30;
 
     ctx.save();
     ctx.textAlign = 'center';
@@ -3802,17 +4098,17 @@ export class ApproachScopeRenderer {
         Math.min(vp.x + vp.width - popW * 0.5 - 10, p.x)
       );
       let clampedY = Math.max(
-        vp.y + 30,
+        minTopY,
         Math.min(vp.y + vp.height - popH - 12, p.y - frac * 28)
       );
 
-      // Nudge floating popups upward so they NEVER cover placed ATC Data Blocks or other popups!
+      // Nudge floating popups cleanly away from ATC Data Blocks, runway/tutorial pills, and Directive Bar!
       const overlapsAny = (cyPos: number): boolean => {
         const rect: PlacedRect = {
-          x: clampedX - popW * 0.5,
-          y: cyPos - 10,
-          w: popW,
-          h: popH,
+          x: clampedX - popW * 0.5 - 2,
+          y: cyPos - 12,
+          w: popW + 4,
+          h: popH + 4,
         };
         for (const ob of occupied) {
           if (rectOverlapArea(rect, ob) > 0) return true;
@@ -3820,15 +4116,20 @@ export class ApproachScopeRenderer {
         return false;
       };
 
-      for (let attempt = 0; attempt < 6; attempt++) {
-        if (!overlapsAny(clampedY)) break;
-        const nudgedUp = clampedY - 24;
-        if (nudgedUp >= vp.y + 28) {
-          clampedY = nudgedUp;
-        } else {
-          // If near top edge, nudge cleanly below instead
-          clampedY = Math.min(vp.y + vp.height - popH - 12, clampedY + 30);
-          break;
+      if (overlapsAny(clampedY)) {
+        const baseY = clampedY;
+        const maxBotY = vp.y + vp.height - popH - 12;
+        for (let step = 1; step <= 8; step++) {
+          const upY = baseY - step * 24;
+          if (upY >= minTopY && !overlapsAny(upY)) {
+            clampedY = upY;
+            break;
+          }
+          const downY = baseY + step * 24;
+          if (downY <= maxBotY && !overlapsAny(downY)) {
+            clampedY = downY;
+            break;
+          }
         }
       }
 

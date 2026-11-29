@@ -29,60 +29,24 @@ import {
 import { drawRankedTitleRibbon } from '../../render/RankedBadge';
 import { isCrt1979Typography } from '../../render/theme';
 import type { CrtPreset, PhosphorTheme } from '../../shell/Cartridge';
-import type { Vec2, ViewportRect } from '../../types';
+import type { ViewportRect } from '../../types';
 import type { RadioTransmissionInfo } from './ApproachAudio';
 import type { ApproachLeaderboardService } from './ApproachLeaderboard';
 import type { ApproachSimulation } from './ApproachSimulation';
 import {
   APPROACH_CONSTANTS,
+  APPROACH_UI_IDS,
   HOLD_ALTITUDE_SLOTS_FT,
   type ApproachLastSubmittedRun,
+  type ApproachTutorialOverlayState,
   type FlightStripData,
 } from './types';
 
-export const APPROACH_UI_IDS = {
-  LAUNCH_SHIFT: 'approach-start',
-  TRAINING_DRILL: 'approach-training-drill',
-  TITLE_CONTROLS: 'approach-title-controls',
-  TITLE_LEADERBOARD: 'approach-title-leaderboard',
-  OPEN_MANUAL: 'approach-open-manual',
-  MANUAL_CLOSE: 'approach-manual-close',
-  MANUAL_TAB_PREFIX: 'approach-manual-tab-',
-  CLEAR_DEPARTURE: 'approach-clear-departure',
-  TUTORIAL_NEXT: 'approach-tutorial-next',
-  TUTORIAL_SKIP: 'approach-tutorial-skip',
-  TUTORIAL_LAUNCH_RANKED: 'approach-tutorial-launch-ranked',
-  TUTORIAL_REPLAY: 'approach-tutorial-replay',
-  TUTORIAL_BRIEFING_MENU: 'approach-tutorial-briefing-menu',
-  STRIP_PREFIX: 'approach-strip-',
-  SPEED_PREFIX: 'approach-speed-',
-} as const;
-
-export interface ApproachTutorialScoringBreakdown {
-  basePoints: Array<{ label: string; value: string; tone: 'green' | 'cyan' | 'amber' | 'red' }>;
-  multiplierSummary: string;
-  bonuses: Array<{ tag: string; detail: string; tone: 'green' | 'cyan' | 'amber' }>;
-  efficiencyNote: string;
-}
-
-export interface ApproachTutorialOverlayState {
-  active: boolean;
-  stepIndex: number;
-  totalSteps: number;
-  stepTag: string;
-  headline: string;
-  instruction: string;
-  subHint?: string;
-  guideArrows: Array<{ fromNm: Vec2; toNm: Vec2; color: string; label?: string }>;
-  highlightRings: Array<{ posNm: Vec2; radiusNm: number; color: string; label?: string }>;
-  highlightRestrictedZone?: boolean;
-  highlightDepartureButton?: boolean;
-  showNextButton?: boolean;
-  nextButtonLabel?: string;
-  scoringBreakdown?: ApproachTutorialScoringBreakdown;
-  graduated?: boolean;
-  graduationLockoutSec?: number;
-}
+export {
+  APPROACH_UI_IDS,
+  type ApproachTutorialInstrumentSpotlight,
+  type ApproachTutorialOverlayState,
+} from './types';
 
 export interface ApproachHudLayout {
   hudScale: number;
@@ -148,7 +112,7 @@ const APPROACH_CONTROLS_STRIP: readonly ControlsStripItem[] = [
   { key: 'DRAG', label: 'Vector/Snap', accent: 'green' },
   { key: 'RMB/W', label: 'Smart Hold', accent: 'cyan' },
   { key: 'D', label: 'Clear Dep', accent: 'cyan' },
-  { key: 'SCROLL/S', label: 'Speed', accent: 'cyan' },
+  { key: 'SCROLL/S/F', label: 'Speed', accent: 'cyan' },
   { key: 'P', label: 'Pause', accent: 'amber' },
   { key: 'H', label: 'Controls', accent: 'cyan' },
   { key: 'ESC', label: 'Menu', accent: 'amber' },
@@ -161,6 +125,8 @@ const APPROACH_CONTROLS_STRIP: readonly ControlsStripItem[] = [
  */
 export class ApproachHudRenderer {
   public buttons: ChromeButtonHitbox[] = [];
+  /** Rendered bounding box of the non-blocking top tutorial directive card (+ coach banner) for click-through blocking. */
+  public tutorialCardRect: ViewportRect | null = null;
 
   public hitTestButton(cx: number, cy: number): string | null {
     return hitTestChromeButtons(this.buttons, cx, cy);
@@ -227,6 +193,7 @@ export class ApproachHudRenderer {
     layout: ApproachHudLayout
   ): void {
     this.buttons = [];
+    this.tutorialCardRect = null;
     const { width: w, height: h, sim } = params;
 
     // 1. Unified 46px Top Chrome Bar
@@ -299,8 +266,7 @@ export class ApproachHudRenderer {
           !params.manualOpen &&
           !params.controlsOpen &&
           params.tutorialState?.active &&
-          !params.tutorialState.graduated &&
-          !params.tutorialState.scoringBreakdown
+          !params.tutorialState.graduated
       );
       const toastY = tutorialTopCardVisible ? layout.controlsStripY - 40 : layout.topBarH + 10;
       drawStatusToast(
@@ -370,8 +336,15 @@ export class ApproachHudRenderer {
       const titleUsed = Math.min(titleAvail, ctx.measureText('BOREALIS APPROACH').width);
       leftX += Math.ceil(titleUsed) + 12;
 
+      const isGraduated = Boolean(params.tutorialState?.graduated);
       if (maxLeftX - leftX >= 96) {
-        const badgeLabel = compact ? 'TRAINING' : `${SEMIOTIC_ICONS.DIAMOND} TRAINING DRILL`;
+        const badgeLabel = isGraduated
+          ? compact
+            ? 'CERTIFIED'
+            : `${SEMIOTIC_ICONS.STAR} CERTIFIED`
+          : compact
+            ? 'TRAINING'
+            : `${SEMIOTIC_ICONS.DIAMOND} TRAINING DRILL`;
         const badgeH = 26;
         const badgeY = Math.round((TOP_CHROME_BAR_HEIGHT - badgeH) * 0.5);
         ctx.font = compact ? font('micro', 12) : font('button', 13);
@@ -395,9 +368,12 @@ export class ApproachHudRenderer {
         leftX += badgeW + 12;
       }
 
-      const trainTele = params.tutorialState?.stepTag
-        ? `${params.tutorialState.stepTag} · UNRANKED`
-        : 'UNRANKED SIM';
+      const tut = params.tutorialState;
+      const trainTele = isGraduated
+        ? 'CERTIFICATION COMPLETE · UNRANKED'
+        : tut?.active
+          ? `${tut.stepTag || `DRILL ${tut.stepNumber}/${tut.totalSteps}`} · UNRANKED`
+          : 'UNRANKED SIM';
       if (maxLeftX - leftX >= 72) {
         ctx.strokeStyle = THEME.BORDER_SUBTLE;
         ctx.lineWidth = 1.2;
@@ -469,8 +445,13 @@ export class ApproachHudRenderer {
     ctx.stroke();
 
     let curY = rect.y + 32;
+    const tutSpotlight =
+      params.tutorialState?.active && !params.tutorialState.graduated
+        ? params.tutorialState.highlightInstrument ?? null
+        : null;
 
     // 1. Rotating Wind Rose Dial (outer inward wind barb + clean inner multi-runway chevrons!)
+    const windY = curY;
     const windH = compact ? 122 : 144;
     this.drawWindRoseModule(ctx, sim, rect.x + pad, curY, innerW, windH, timeSec, compact);
     curY += windH + gap;
@@ -478,17 +459,99 @@ export class ApproachHudRenderer {
     // 2. ATIS Information Letter + Shift Phase Title + Altimeter + Active Runway(s) Strip
     const atisH = compact ? 92 : 104;
     this.drawAtisFieldModule(ctx, sim, rect.x + pad, curY, innerW, atisH, timeSec);
+    if (tutSpotlight === 'WIND_ATIS') {
+      this.drawSpotlightFrame(
+        ctx,
+        rect.x + pad - 2,
+        windY - 2,
+        innerW + 4,
+        windH + gap + atisH + 4,
+        timeSec,
+        'amber',
+        'WIND / ATIS'
+      );
+    }
     curY += atisH + gap;
 
     // 3. ICC Safety Seals (3-Strikes) + Clean Shift Multiplier + Shift Phase Progress
+    const sealsY = curY;
     const sealsH = compact ? 154 : 174;
     this.drawSealsMultiplierPhaseModule(ctx, sim, rect.x + pad, curY, innerW, sealsH, timeSec, compact);
+    if (tutSpotlight === 'SEALS') {
+      this.drawSpotlightFrame(
+        ctx,
+        rect.x + pad - 2,
+        sealsY - 2,
+        innerW + 4,
+        sealsH + 4,
+        timeSec,
+        'cyan',
+        'SEALS · STK/20'
+      );
+    }
     curY += sealsH + gap;
 
     // 4. Live VHF/UHF 254.30 MHz Radio Oscilloscope (3-line caption below tube!)
     const oscH = Math.max(114, rect.y + rect.height - pad - curY);
     this.drawRadioOscilloscopeModule(ctx, params, rect.x + pad, curY, innerW, oscH);
 
+    ctx.restore();
+  }
+
+  /**
+   * Draws a crisp pulsing tactical spotlight frame around a targeted HUD panel, strip, or pill during training.
+   */
+  private drawSpotlightFrame(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    timeSec: number,
+    tone: 'cyan' | 'amber',
+    tag?: string
+  ): void {
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 8.5);
+    const colMain = tone === 'amber' ? THEME.ACCENT_AMBER_HI : THEME.ACCENT_CYAN;
+    const colGlow =
+      tone === 'amber'
+        ? `rgba(255, 190, 48, ${(0.22 + pulse * 0.28).toFixed(3)})`
+        : `rgba(76, 238, 255, ${(0.22 + pulse * 0.28).toFixed(3)})`;
+
+    ctx.save();
+    // Soft outer glow stroke
+    ctx.strokeStyle = colGlow;
+    ctx.lineWidth = 5.0;
+    ctx.strokeRect(x, y, w, h);
+
+    // Crisp pulsing inner dashed frame + corner brackets
+    ctx.strokeStyle = pulse > 0.5 ? '#FFFFFF' : colMain;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([7, 4]);
+    ctx.lineDashOffset = -timeSec * 22;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    ctx.setLineDash([]);
+
+    drawCornerBrackets(ctx, x - 1, y - 1, w + 2, h + 2, Math.min(12, Math.floor(h * 0.4)), colMain, 2.2);
+
+    if (tag) {
+      ctx.font = font('micro', 12);
+      const tw = Math.ceil(ctx.measureText(tag).width);
+      const pillW = Math.min(w - 8, tw + 12);
+      const pillH = 16;
+      const px = Math.round(x + w - pillW - 4);
+      const py = Math.round(y - pillH * 0.5);
+      ctx.fillStyle = tone === 'amber' ? 'rgba(64, 34, 4, 0.96)' : 'rgba(6, 36, 46, 0.96)';
+      ctx.fillRect(px, py, pillW, pillH);
+      ctx.strokeStyle = colMain;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(px + 0.5, py + 0.5, pillW - 1, pillH - 1);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = colMain;
+      drawEllipsizedText(ctx, tag, px + pillW * 0.5, py + pillH * 0.5 + 0.5, pillW - 6);
+    }
     ctx.restore();
   }
 
@@ -1291,22 +1354,29 @@ export class ApproachHudRenderer {
   ): number {
     const { sim, timeSec, hoveredButtonId, tutorialState } = params;
     const queue = sim.departureQueue;
-    const highlightTut = Boolean(tutorialState?.highlightDepartureButton);
+    const highlightTut = Boolean(
+      tutorialState?.active &&
+        !tutorialState.graduated &&
+        (tutorialState.highlightDepartureButton || tutorialState.highlightInstrument === 'DEP_QUEUE')
+    );
 
     ctx.save();
     if (queue.length === 0) {
       const h = 24;
       ctx.fillStyle = 'rgba(3, 10, 6, 0.92)';
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = THEME.BORDER_SUBTLE;
-      ctx.lineWidth = 1.0;
+      ctx.strokeStyle = highlightTut ? THEME.ACCENT_CYAN : THEME.BORDER_SUBTLE;
+      ctx.lineWidth = highlightTut ? 1.5 : 1.0;
       ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 
       ctx.font = font('micro', 12);
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
-      ctx.fillStyle = THEME.TEXT_MUTED;
+      ctx.fillStyle = highlightTut ? THEME.ACCENT_CYAN : THEME.TEXT_MUTED;
       drawEllipsizedText(ctx, 'DEPARTURE QUEUE: CLEAR', x + 7, y + h * 0.5 + 0.5, w - 14);
+      if (highlightTut) {
+        this.drawSpotlightFrame(ctx, x - 2, y - 2, w + 4, h + 4, timeSec, 'cyan');
+      }
       ctx.restore();
       return h;
     }
@@ -1456,6 +1526,18 @@ export class ApproachHudRenderer {
     ctx.fillRect(barX, barY, barW, barH);
     ctx.fillStyle = railCol;
     ctx.fillRect(barX, barY, Math.round(barW * waitFrac), barH);
+
+    if (highlightTut) {
+      this.drawSpotlightFrame(
+        ctx,
+        x - 2,
+        y - 2,
+        w + 4,
+        h + 4,
+        timeSec,
+        isGapWindow || isFinalClear ? 'cyan' : 'amber'
+      );
+    }
 
     ctx.restore();
     return h;
@@ -1844,6 +1926,25 @@ export class ApproachHudRenderer {
                 : THEME.TEXT_PRIMARY;
     ctx.fillRect(x + 7, barY, Math.round(barW * fuelFrac), 3);
 
+    // Targeted Training Drill Spotlights: Flight Strip frame and/or Speed Pill frame
+    const tut = params.tutorialState;
+    if (tut?.active && !tut.graduated) {
+      if (tut.highlightStripCraftId === strip.craftId) {
+        this.drawSpotlightFrame(ctx, x - 2, y - 2, w + 4, h + 4, params.timeSec, 'cyan');
+      }
+      if (tut.highlightSpeedCraftId === strip.craftId && !speedDisabled) {
+        this.drawSpotlightFrame(
+          ctx,
+          speedX - 3,
+          speedY - 3,
+          speedW + 6,
+          speedH + 6,
+          params.timeSec,
+          'amber'
+        );
+      }
+    }
+
     ctx.restore();
   }
 
@@ -1926,7 +2027,7 @@ export class ApproachHudRenderer {
   }
 
   // ===========================================================================
-  // INTERACTIVE TRAINING DRILL OVERLAY (STEPS 1–5 + STEP 6 FIELD MANUAL MODAL)
+  // INTERACTIVE TRAINING DRILL OVERLAY (8 HANDS-ON DRILLS + SEPARATE GRADUATION)
   // ===========================================================================
   private drawTutorialOverlay(
     ctx: CanvasRenderingContext2D,
@@ -1937,44 +2038,91 @@ export class ApproachHudRenderer {
     if (!tut || !tut.active) return;
 
     if (tut.graduated) {
-      this.drawRapconFieldManualModal(ctx, params, 'GRADUATION');
+      this.tutorialCardRect = null;
+      if (tut.graduationManualOpen) {
+        this.drawRapconFieldManualModal(ctx, params, 'GRADUATION');
+      } else {
+        this.drawGraduationSummaryModal(ctx, params);
+      }
       // Keep the 46px Top Chrome Bar 100% bright & clickable over the Graduation scrim!
       this.drawTopBar(ctx, params);
       return;
     }
 
-    if (tut.scoringBreakdown) {
-      this.drawTutorialScoringStepCard(ctx, params, layout, tut);
-      return;
-    }
-
-    // Sleek, non-blocking top-center tactical directive card pinned inside upper scope margin
+    // Compact, non-blocking top-center tactical directive bar pinned cleanly inside upper scope margin
     const vp = layout.scopeViewport;
-    const cardW = Math.min(780, vp.width - 24);
+    const cardW = Math.min(820, vp.width - 16);
+    const narrow = cardW < 620;
     const cardX = Math.round(vp.x + (vp.width - cardW) * 0.5);
-    const cardY = vp.y + 8;
-    const padX = 14;
+    const cardY = vp.y + 6;
+    const padX = narrow ? 10 : 12;
     const pulse = 0.5 + 0.5 * Math.sin(params.timeSec * 6.5);
 
     ctx.save();
-    const nextLabel = tut.nextButtonLabel ?? `${SEMIOTIC_ICONS.PLAY} GOT IT · NEXT`;
+    // Pre-measure header controls & headline so ZERO headline text EVER truncates at any resolution or in 1979 CRT!
+    const btnH = 20;
+    const btnGap = 4;
+    ctx.font = font('micro', 12);
+
+    const displayNum = tut.stepNumber > 0 ? tut.stepNumber : tut.stepIndex + 1;
+    const shortTag = `DRILL ${displayNum}/${tut.totalSteps}`;
+    const tagW = Math.ceil(ctx.measureText(shortTag).width) + 12;
+
+    const confirmPending = Boolean(tut.confirmExitLivePending);
+    const exitLabel = confirmPending ? '[CONFIRM LIVE?]' : 'EXIT TO LIVE';
+    // Note: drawChromeButton reserves 8px padding on each side (16px total), so add +18px to prevent ellipsis!
+    const exitW = Math.max(
+      confirmPending ? 120 : 96,
+      Math.ceil(ctx.measureText(exitLabel).width) + 18
+    );
+    const showReset = tut.canReset !== false;
+    const resetLabel = '↺ RESET';
+    const resetW = showReset ? Math.max(64, Math.ceil(ctx.measureText(resetLabel).width) + 18) : 0;
+    const showPrev = Boolean(tut.canGoPrev);
+    const prevLabel = '◄ PREV';
+    const prevW = showPrev ? Math.max(58, Math.ceil(ctx.measureText(prevLabel).width) + 18) : 0;
+
+    const rightBtnsW =
+      exitW + (showReset ? btnGap + resetW : 0) + (showPrev ? btnGap + prevW : 0);
+    const inlineHeadAvailW = cardW - padX * 2 - tagW - 8 - rightBtnsW - 8;
+
+    const headFont = font('head', narrow ? 13 : 14);
+    ctx.font = headFont;
+    const headlineW = Math.ceil(ctx.measureText(tut.headline).width);
+    const headlineOnSecondRow = headlineW > inlineHeadAvailW;
+    const headlineLines = headlineOnSecondRow
+      ? wrapTextLines(ctx, tut.headline, cardW - padX * 2)
+      : [tut.headline];
+    const headLineH = narrow ? 15.5 : 16.5;
+
+    const nextLabel = tut.nextButtonLabel ?? `${SEMIOTIC_ICONS.PLAY} NEXT [SPACE]`;
     ctx.font = font('micro', 12);
     const nextBtnW = tut.showNextButton
-      ? Math.min(220, Math.max(158, Math.ceil(ctx.measureText(nextLabel).width) + 24))
+      ? Math.min(190, Math.max(132, Math.ceil(ctx.measureText(nextLabel).width) + 20))
       : 0;
-    const instrAvailW = Math.max(180, cardW - padX * 2 - (nextBtnW > 0 ? nextBtnW + 14 : 0));
+    const instrAvailW = Math.max(180, cardW - padX * 2 - (nextBtnW > 0 ? nextBtnW + 12 : 0));
 
-    ctx.font = font('prose', 13);
-    const instrLines = wrapTextLines(ctx, tut.instruction, instrAvailW, 3);
+    const instrFont = narrow ? font('prose', 12) : font('prose', 13);
+    ctx.font = instrFont;
+    const instrLines = wrapTextLines(ctx, tut.instruction, instrAvailW);
 
     ctx.font = font('micro', 12);
-    const subLines = tut.subHint ? wrapTextLines(ctx, tut.subHint, instrAvailW, 2) : [];
+    const subLines = tut.subHint ? wrapTextLines(ctx, tut.subHint, instrAvailW) : [];
 
-    const lineH = 16.5;
-    const subLineH = 14.5;
+    const headerH = headlineOnSecondRow ? 27 + headlineLines.length * headLineH + 4 : 29;
+    const denseBody = instrLines.length + subLines.length >= 4 || headlineOnSecondRow;
+    const lineH = denseBody ? 14 : narrow ? 14.5 : 15.5;
+    const subLineH = denseBody ? 13 : 13.5;
+    const topBodyPad = denseBody ? 5 : 6;
+    const subGap = subLines.length > 0 ? (denseBody ? 2 : 3) : 0;
+    const botBodyPad = denseBody ? 4 : 6;
     const bodyH =
-      instrLines.length * lineH + (subLines.length > 0 ? 4 + subLines.length * subLineH : 0);
-    const cardH = Math.max(80, 38 + bodyH + 10);
+      topBodyPad +
+      instrLines.length * lineH +
+      subGap +
+      subLines.length * subLineH +
+      botBodyPad;
+    const cardH = Math.max(70, Math.ceil(headerH + bodyH));
 
     // Tactical semi-opaque glass panel
     ctx.fillStyle = 'rgba(3, 15, 13, 0.94)';
@@ -1988,33 +2136,63 @@ export class ApproachHudRenderer {
     ctx.strokeStyle = 'rgba(76, 238, 255, 0.65)';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
-    drawCornerBrackets(ctx, cardX, cardY, cardW, cardH, 10, THEME.ACCENT_CYAN, 1.8);
+    drawCornerBrackets(ctx, cardX, cardY, cardW, cardH, 9, THEME.ACCENT_CYAN, 1.8);
 
-    // Top-right `[SKIP TO LIVE]` button
-    const skipW = 114;
-    const skipH = 22;
-    const skipX = cardX + cardW - padX - skipW;
-    const skipY = cardY + 7;
+    // Top-right header navigation controls laid out right-to-left:
+    // [◄ PREV] [↺ RESET] [EXIT TO LIVE / [CONFIRM LIVE?]]
+    const btnY = cardY + 5;
+    let rightCursorX = cardX + cardW - padX - exitW;
     drawChromeButton(
       ctx,
-      { x: skipX, y: skipY, width: skipW, height: skipH },
-      'SKIP TO LIVE',
+      { x: rightCursorX, y: btnY, width: exitW, height: btnH },
+      exitLabel,
       {
         id: APPROACH_UI_IDS.TUTORIAL_SKIP,
-        accent: 'amber',
+        accent: confirmPending ? 'red' : 'amber',
+        active: confirmPending,
         hovered: params.hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_SKIP,
         fontPx: 12,
       },
       this.buttons
     );
 
-    // Top-left concise Step Pill (`DRILL 1/6`) so the full headline always fits cleanly!
-    const shortTag = `DRILL ${tut.stepIndex + 1}/${tut.totalSteps}`;
+    if (showReset) {
+      rightCursorX -= btnGap + resetW;
+      drawChromeButton(
+        ctx,
+        { x: rightCursorX, y: btnY, width: resetW, height: btnH },
+        resetLabel,
+        {
+          id: APPROACH_UI_IDS.TUTORIAL_RESET,
+          accent: 'cyan',
+          hovered: params.hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_RESET,
+          fontPx: 12,
+        },
+        this.buttons
+      );
+    }
+
+    if (showPrev) {
+      rightCursorX -= btnGap + prevW;
+      drawChromeButton(
+        ctx,
+        { x: rightCursorX, y: btnY, width: prevW, height: btnH },
+        prevLabel,
+        {
+          id: APPROACH_UI_IDS.TUTORIAL_PREV,
+          accent: 'muted',
+          hovered: params.hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_PREV,
+          fontPx: 12,
+        },
+        this.buttons
+      );
+    }
+
+    // Top-left concise Step Pill (`DRILL X/8`) + Full-Visibility Headline (inline or full-width 2nd header row)
     ctx.font = font('micro', 12);
     ctx.textBaseline = 'middle';
-    const tagW = Math.ceil(ctx.measureText(shortTag).width) + 14;
     const tagX = cardX + padX;
-    const tagY = cardY + 8;
+    const tagY = cardY + 5;
     const tagH = 20;
 
     ctx.fillStyle = THEME.ACCENT_CYAN_BG;
@@ -2027,35 +2205,41 @@ export class ApproachHudRenderer {
     ctx.fillStyle = THEME.ACCENT_CYAN;
     ctx.fillText(shortTag, tagX + tagW * 0.5, tagY + tagH * 0.5 + 0.5);
 
-    const headX = tagX + tagW + 10;
-    const headAvailW = Math.max(80, skipX - headX - 10);
     ctx.textAlign = 'left';
-    ctx.font = font('head', 14);
+    ctx.font = headFont;
     ctx.fillStyle = THEME.TEXT_BRIGHT;
-    drawEllipsizedText(ctx, tut.headline, headX, tagY + tagH * 0.5 + 0.5, headAvailW);
+    if (!headlineOnSecondRow) {
+      ctx.fillText(tut.headline, tagX + tagW + 8, tagY + tagH * 0.5 + 0.5);
+    } else {
+      let hy = cardY + 27 + headLineH * 0.5;
+      for (const hln of headlineLines) {
+        ctx.fillText(hln, cardX + padX, hy);
+        hy += headLineH;
+      }
+    }
 
     // Subtle divider below top row
     ctx.strokeStyle = 'rgba(76, 238, 255, 0.24)';
     ctx.lineWidth = 1.0;
     ctx.beginPath();
-    ctx.moveTo(cardX + padX, cardY + 34);
-    ctx.lineTo(cardX + cardW - padX, cardY + 34);
+    ctx.moveTo(cardX + padX, cardY + headerH);
+    ctx.lineTo(cardX + cardW - padX, cardY + headerH);
     ctx.stroke();
 
-    // Wrapped Instruction lines (up to 3 full lines, zero mid-sentence truncation!)
-    ctx.font = font('prose', 13);
+    // Wrapped Instruction lines (ZERO mid-sentence truncation!)
+    ctx.font = instrFont;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#E8FFF0';
-    let textY = cardY + 46;
+    let textY = cardY + headerH + topBodyPad + lineH * 0.5;
     for (const ln of instrLines) {
       ctx.fillText(ln, cardX + padX, textY);
       textY += lineH;
     }
 
-    // Wrapped Sub-Hint lines (up to 2 full lines!)
+    // Wrapped Sub-Hint lines (ZERO truncation!)
     if (subLines.length > 0) {
-      textY += 2;
+      textY = textY - lineH * 0.5 + subGap + subLineH * 0.5;
       ctx.font = font('micro', 12);
       ctx.fillStyle = THEME.ACCENT_AMBER_HI;
       for (const sln of subLines) {
@@ -2064,15 +2248,15 @@ export class ApproachHudRenderer {
       }
     }
 
-    // Optional Pulsing `[NEXT / GOT IT]` Button (vertically centered in body right rail!)
+    // Optional Pulsing `[NEXT]` Button (vertically centered in body right rail)
     if (tut.showNextButton) {
       const btnW = nextBtnW;
-      const btnH = 32;
+      const nextBtnH = 30;
       const btnX = cardX + cardW - padX - btnW;
-      const btnY = Math.round(cardY + 34 + (cardH - 34 - btnH) * 0.5);
+      const nextBtnY = Math.round(cardY + headerH + (cardH - headerH - nextBtnH) * 0.5);
       drawChromeButton(
         ctx,
-        { x: btnX, y: btnY, width: btnW, height: btnH },
+        { x: btnX, y: nextBtnY, width: btnW, height: nextBtnH },
         nextLabel,
         {
           id: APPROACH_UI_IDS.TUTORIAL_NEXT,
@@ -2085,250 +2269,247 @@ export class ApproachHudRenderer {
       );
     }
 
-    ctx.restore();
-  }
-
-  /**
-   * Dedicated uncluttered tactical briefing card for DRILL 5/6 · SCORING, BONUSES & EFFICIENCY.
-   * Centered cleanly over the slowed 0.08× radar scope — requires explicit [OPEN FIELD MANUAL / NEXT].
-   */
-  private drawTutorialScoringStepCard(
-    ctx: CanvasRenderingContext2D,
-    params: ApproachHudRenderParams,
-    layout: ApproachHudLayout,
-    tut: ApproachTutorialOverlayState
-  ): void {
-    const sb = tut.scoringBreakdown;
-    if (!sb) return;
-
-    const vp = layout.scopeViewport;
-    const cardW = Math.min(844, vp.width - 24);
-    const cardH = Math.min(486, vp.height - 24);
-    const cardX = Math.round(vp.x + (vp.width - cardW) * 0.5);
-    const cardY = Math.round(vp.y + (vp.height - cardH) * 0.5);
-    const padX = 16;
-    const innerW = cardW - padX * 2;
-    const pulse = 0.5 + 0.5 * Math.sin(params.timeSec * 6.0);
-
-    const toneColor = (tone: 'green' | 'cyan' | 'amber' | 'red'): string =>
-      tone === 'red'
-        ? THEME.ALERT_RED_TEXT
-        : tone === 'amber'
-          ? THEME.ACCENT_AMBER_HI
+    // Optional Calm Coaching / Auto-Reset Nudge Banner directly below directive bar (never covers center radar!)
+    let totalBlockedH = cardH;
+    if (tut.coachBanner) {
+      const tone = tut.coachTone ?? 'amber';
+      const icon =
+        tone === 'green'
+          ? SEMIOTIC_ICONS.STAR
           : tone === 'cyan'
-            ? THEME.ACCENT_CYAN
-            : THEME.TEXT_PRIMARY;
-
-    ctx.save();
-
-    // Soft tactical panel backdrop over slowed radar scope
-    ctx.fillStyle = 'rgba(3, 14, 12, 0.96)';
-    ctx.fillRect(cardX, cardY, cardW, cardH);
-
-    // Left cyan accent rail + crisp corner brackets
-    ctx.fillStyle = THEME.ACCENT_CYAN;
-    ctx.fillRect(cardX, cardY, 4, cardH);
-    ctx.strokeStyle = 'rgba(76, 238, 255, 0.72)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
-    drawCornerBrackets(ctx, cardX, cardY, cardW, cardH, 12, THEME.ACCENT_CYAN, 2.0);
-
-    // Header Row: [DRILL 5/6] pill + headline + [SKIP TO LIVE]
-    const skipW = 116;
-    const skipH = 24;
-    const skipX = cardX + cardW - padX - skipW;
-    const skipY = cardY + 10;
-    drawChromeButton(
-      ctx,
-      { x: skipX, y: skipY, width: skipW, height: skipH },
-      'SKIP TO LIVE',
-      {
-        id: APPROACH_UI_IDS.TUTORIAL_SKIP,
-        accent: 'amber',
-        hovered: params.hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_SKIP,
-        fontPx: 12,
-      },
-      this.buttons
-    );
-
-    const shortTag = `DRILL ${tut.stepIndex + 1}/${tut.totalSteps}`;
-    ctx.font = font('micro', 12);
-    ctx.textBaseline = 'middle';
-    const tagW = Math.ceil(ctx.measureText(shortTag).width) + 16;
-    const tagX = cardX + padX;
-    const tagY = cardY + 11;
-    const tagH = 22;
-
-    ctx.fillStyle = THEME.ACCENT_CYAN_BG;
-    ctx.fillRect(tagX, tagY, tagW, tagH);
-    ctx.strokeStyle = THEME.ACCENT_CYAN;
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(tagX + 0.5, tagY + 0.5, tagW - 1, tagH - 1);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = THEME.ACCENT_CYAN;
-    ctx.fillText(shortTag, tagX + tagW * 0.5, tagY + tagH * 0.5 + 0.5);
-
-    ctx.textAlign = 'left';
-    ctx.font = font('head', 15);
-    ctx.fillStyle = THEME.TEXT_BRIGHT;
-    drawEllipsizedText(
-      ctx,
-      tut.headline,
-      tagX + tagW + 10,
-      tagY + tagH * 0.5 + 0.5,
-      Math.max(80, skipX - (tagX + tagW + 10) - 10)
-    );
-
-    // Divider
-    ctx.strokeStyle = 'rgba(76, 238, 255, 0.28)';
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.moveTo(cardX + padX, cardY + 42);
-    ctx.lineTo(cardX + cardW - padX, cardY + 42);
-    ctx.stroke();
-
-    const footerBtnH = 36;
-    const footerY = cardY + cardH - padX - footerBtnH + 4;
-    let curY = cardY + 50;
-
-    // 1. Base Points Row (5 crisp color-coded telemetry tiles)
-    ctx.font = font('micro', 12);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = THEME.TEXT_SECONDARY;
-    ctx.fillText('BASE POINTS (PER CLEAN LANDING OR DEPARTURE)', cardX + padX, curY + 6);
-    curY += 16;
-
-    const tileGap = 6;
-    const tileCount = sb.basePoints.length;
-    const tileW = Math.floor((innerW - tileGap * (tileCount - 1)) / tileCount);
-    const tileH = 44;
-    sb.basePoints.forEach((bp, idx) => {
-      const tx = cardX + padX + idx * (tileW + tileGap);
-      const col = toneColor(bp.tone);
-      ctx.fillStyle = 'rgba(6, 20, 14, 0.94)';
-      ctx.fillRect(tx, curY, tileW, tileH);
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(tx + 0.5, curY + 0.5, tileW - 1, tileH - 1);
-
-      ctx.textAlign = 'center';
+            ? SEMIOTIC_ICONS.DIAMOND
+            : SEMIOTIC_ICONS.TRIANGLE;
+      const coachText = `${icon} ${tut.coachBanner}`;
       ctx.font = font('micro', 12);
-      ctx.fillStyle = THEME.TEXT_SECONDARY;
-      drawEllipsizedText(ctx, bp.label, tx + tileW * 0.5, curY + 13, tileW - 8);
+      const coachLines = wrapTextLines(ctx, coachText, cardW - padX * 2 - 8, 2);
+      const coachLineH = 14.5;
+      const coachH = Math.max(24, 10 + coachLines.length * coachLineH);
+      const coachY = cardY + cardH + 4;
 
-      ctx.font = font('data', 14);
-      ctx.fillStyle = col;
-      drawEllipsizedText(ctx, bp.value, tx + tileW * 0.5, curY + 31, tileW - 8);
-    });
-    curY += tileH + 10;
+      const palette =
+        tone === 'green'
+          ? {
+              bg: 'rgba(6, 36, 18, 0.95)',
+              rail: THEME.TEXT_PRIMARY,
+              border: THEME.TEXT_PRIMARY,
+              fg: '#E8FFF0',
+            }
+          : tone === 'cyan'
+            ? {
+                bg: 'rgba(6, 32, 42, 0.95)',
+                rail: THEME.ACCENT_CYAN,
+                border: THEME.ACCENT_CYAN,
+                fg: '#E0FCFF',
+              }
+            : {
+                bg: 'rgba(54, 28, 4, 0.95)',
+                rail: THEME.ACCENT_AMBER,
+                border: THEME.ACCENT_AMBER_HI,
+                fg: '#FFF2CC',
+              };
 
-    // 2. Clean Shift Multiplier Strip
-    ctx.font = font('prose', 12);
-    const multLines = wrapTextLines(ctx, sb.multiplierSummary, innerW - 22, 3);
-    const multLineH = 17;
-    const multBoxH = 12 + multLines.length * multLineH;
-    ctx.fillStyle = 'rgba(10, 28, 18, 0.90)';
-    ctx.fillRect(cardX + padX, curY, innerW, multBoxH);
-    ctx.fillStyle = THEME.TEXT_PRIMARY;
-    ctx.fillRect(cardX + padX, curY, 4, multBoxH);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#E8FFF0';
-    multLines.forEach((ln, idx) => {
-      ctx.fillText(ln, cardX + padX + 12, curY + 13 + idx * multLineH);
-    });
-    curY += multBoxH + 8;
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(cardX, coachY, cardW, coachH);
+      ctx.fillStyle = palette.rail;
+      ctx.fillRect(cardX, coachY, 4, coachH);
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1.3;
+      ctx.strokeRect(cardX + 0.5, coachY + 0.5, cardW - 1, coachH - 1);
 
-    // 3. Skill Bonuses List (scales cleanly for 3–5 rows in both Modern Clean and 1979 CRT!)
-    const tagColW = Math.min(212, Math.floor(innerW * 0.30));
-    const detailX = cardX + padX + 10 + tagColW + 8;
-    const detailAvailW = Math.max(120, innerW - tagColW - 28);
-    ctx.font = font('prose', 12);
-    const wrappedBonuses = sb.bonuses.map((b) => ({
-      ...b,
-      lines: wrapTextLines(ctx, b.detail, detailAvailW, 2),
-    }));
-    const reserveEffAndFooter = 86;
-    const maxBonusBoxH = Math.max(88, footerY - 8 - reserveEffAndFooter - curY);
-    const idealRowH = wrappedBonuses.some((b) => b.lines.length > 1) ? 31 : 25;
-    const bonusRowH = Math.max(
-      21,
-      Math.min(
-        idealRowH,
-        Math.floor((maxBonusBoxH - 24) / Math.max(1, wrappedBonuses.length))
-      )
-    );
-    const bonusBoxH = 22 + wrappedBonuses.length * bonusRowH + 4;
-    ctx.fillStyle = 'rgba(5, 16, 13, 0.92)';
-    ctx.fillRect(cardX + padX, curY, innerW, bonusBoxH);
-    ctx.strokeStyle = THEME.BORDER_SUBTLE;
-    ctx.lineWidth = 1.0;
-    ctx.strokeRect(cardX + padX + 0.5, curY + 0.5, innerW - 1, bonusBoxH - 1);
-
-    ctx.font = font('micro', 12);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = THEME.ACCENT_CYAN;
-    ctx.fillText('SKILL BONUSES', cardX + padX + 10, curY + 12);
-
-    wrappedBonuses.forEach((b, idx) => {
-      const ry = curY + 23 + idx * bonusRowH + bonusRowH * 0.48;
-      const col = toneColor(b.tone);
-      ctx.font = font('data', 12);
-      ctx.fillStyle = col;
-      drawEllipsizedText(ctx, b.tag, cardX + padX + 10, ry, tagColW);
-
-      ctx.font = font('prose', 12);
-      ctx.fillStyle = THEME.TEXT_BRIGHT;
-      if (b.lines.length <= 1 || bonusRowH < 27) {
-        drawEllipsizedText(ctx, b.detail, detailX, ry, detailAvailW);
-      } else {
-        ctx.fillText(b.lines[0], detailX, ry - 6.5);
-        ctx.fillText(b.lines[1], detailX, ry + 7.5);
-      }
-    });
-    curY += bonusBoxH + 8;
-
-    // 4. Efficiency Clarification Callout (always shows full 3–4 wrapped lines cleanly above footer CTA!)
-    const availEffH = footerY - 8 - curY;
-    if (availEffH >= 38) {
-      ctx.font = font('prose', 12);
-      const effLineH = availEffH >= 74 ? 17.5 : 16;
-      const maxEffLines = Math.max(2, Math.min(4, Math.floor((availEffH - 10) / effLineH)));
-      const effLines = wrapTextLines(ctx, sb.efficiencyNote, innerW - 22, maxEffLines);
-      const effH = Math.min(availEffH, 12 + effLines.length * effLineH);
-      ctx.fillStyle = 'rgba(42, 24, 4, 0.72)';
-      ctx.fillRect(cardX + padX, curY, innerW, effH);
-      ctx.fillStyle = THEME.ACCENT_AMBER;
-      ctx.fillRect(cardX + padX, curY, 4, effH);
-      ctx.fillStyle = THEME.ACCENT_AMBER_HI;
-      effLines.forEach((ln, idx) => {
-        ctx.fillText(ln, cardX + padX + 12, curY + 13 + idx * effLineH);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = palette.fg;
+      const firstCoachY =
+        coachLines.length <= 1
+          ? coachY + coachH * 0.5 + 0.5
+          : coachY + 5 + coachLineH * 0.5;
+      coachLines.forEach((cln, idx) => {
+        ctx.fillText(cln, cardX + padX + 2, firstCoachY + idx * coachLineH);
       });
+
+      totalBlockedH = cardH + 4 + coachH;
     }
 
-    // 5. Explicit Self-Paced Footer Button (NEVER auto-advances!)
-    const nextLabel = `${SEMIOTIC_ICONS.PLAY} ${tut.nextButtonLabel ?? 'OPEN FIELD MANUAL / NEXT [SPACE]'}`;
-    const btnW = Math.min(innerW, 380);
-    const btnX = Math.round(cardX + (cardW - btnW) * 0.5);
-    drawChromeButton(
-      ctx,
-      { x: btnX, y: footerY, width: btnW, height: footerBtnH },
-      nextLabel,
-      {
-        id: APPROACH_UI_IDS.TUTORIAL_NEXT,
-        accent: pulse > 0.5 ? 'cyan' : 'green',
-        active: true,
-        hovered: params.hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_NEXT,
-        fontPx: 13,
-      },
-      this.buttons
-    );
+    // Export full directive card + coach banner rect so ApproachCartridge blocks scope click-through cleanly
+    this.tutorialCardRect = {
+      x: cardX,
+      y: cardY,
+      width: cardW,
+      height: totalBlockedH,
+    };
 
     ctx.restore();
   }
 
   // ===========================================================================
-  // 3-TAB WIKI-STYLE RAPCON FIELD MANUAL & SCORING DEBRIEF MODAL
-  // (Shared identically by Step 6 Graduation AND standalone Field Manual!)
+  // SEPARATE CLEAN GRADUATION OVERLAY (CERTIFICATION COMPLETE // READY FOR LIVE)
+  // ===========================================================================
+  private drawGraduationSummaryModal(
+    ctx: CanvasRenderingContext2D,
+    params: ApproachHudRenderParams
+  ): void {
+    const { width: w, height: h, hoveredButtonId, tutorialState } = params;
+    const lockoutSec = tutorialState?.graduationLockoutSec ?? 0;
+    const locked = lockoutSec > 0.01;
+    const totalDrills = tutorialState?.totalSteps ?? 8;
+
+    const metrics = drawModalFrame(
+      ctx,
+      w,
+      h,
+      {
+        title: 'CERTIFICATION COMPLETE // READY FOR LIVE SHIFT',
+        subtitle: `ALL ${totalDrills} RAPCON DRILLS PASSED · CLEARED FOR LV-118 RANKED OPS`,
+        maxWidth: 820,
+        maxHeight: 424,
+        scrimTopY: TOP_CHROME_BAR_HEIGHT,
+        accentColor: THEME.ACCENT_CYAN,
+        isolateHitboxes: true,
+        rightBadge: locked
+          ? { text: `LOCKED ${lockoutSec.toFixed(1)}S`, tone: 'amber' }
+          : { text: `${SEMIOTIC_ICONS.STAR} QUALIFIED`, tone: 'cyan' },
+      },
+      this.buttons
+    );
+
+    const { contentX, contentY, contentW, footerY } = metrics;
+    const priH = 38;
+    const priY = footerY - priH - 8;
+    const secH = 36;
+
+    // Concise 3-line shift summary cards (zero text walls, zero truncation in Clean & 1979 CRT!)
+    const summaryCards: ReadonlyArray<{ title: string; body: string; accent: string }> = [
+      {
+        title: 'CLEAN SHIFT MULTIPLIER (1.00× → 5.00×)',
+        body: '+0.25× per clean landing or departure. Chain +800× MEDEVAC, +300× GAP, +500 SEQ, +250 30° ILS & +750 FUMES.',
+        accent: THEME.TEXT_PRIMARY,
+      },
+      {
+        title: '20-OP ICC SAFETY SEAL COMEBACK',
+        body: '3/3 Seals guard your watch. Losing a Seal resets mult & streak — reach 20 Clean Ops to restore +1 Seal (+2,000; +2,500 at 3/3)!',
+        accent: THEME.ACCENT_CYAN,
+      },
+      {
+        title: 'LIVE SHIFT TOOLS & 1979 CRT BONUS (1.5×)',
+        body: 'Press [P] Pause, [H] Controls, [ESC] Menu anytime, or enable 1979 CRT Mode (1.5× Ranked Score) before launch.',
+        accent: THEME.ACCENT_AMBER_HI,
+      },
+    ];
+
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const bodyFont = font('prose', 12);
+    ctx.font = bodyFont;
+    const wrapped = summaryCards.map((card) => ({
+      ...card,
+      lines: wrapTextLines(ctx, card.body, contentW - 24),
+    }));
+
+    const availH = Math.max(150, priY - 10 - contentY);
+    const cardGap = 8;
+    const totalLines = wrapped.reduce((acc, c) => acc + c.lines.length, 0);
+    const compact = totalLines * 17 + wrapped.length * 28 + cardGap * 2 > availH;
+    const lineH = compact ? 15.5 : 17;
+    const headH = compact ? 20 : 22;
+    const botPad = compact ? 7 : 9;
+
+    let curY = contentY;
+    for (const card of wrapped) {
+      const boxH = headH + card.lines.length * lineH + botPad;
+      ctx.fillStyle = THEME.BG_ROW_ALT;
+      ctx.fillRect(contentX, curY, contentW, boxH);
+      ctx.strokeStyle = THEME.BORDER_SUBTLE;
+      ctx.lineWidth = 1.0;
+      ctx.strokeRect(contentX + 0.5, curY + 0.5, contentW - 1, boxH - 1);
+      ctx.fillStyle = card.accent;
+      ctx.fillRect(contentX, curY, 4, boxH);
+
+      ctx.font = font('micro', 12);
+      ctx.fillStyle = card.accent;
+      drawEllipsizedText(ctx, card.title, contentX + 12, curY + headH * 0.5 + 1, contentW - 22);
+
+      ctx.font = bodyFont;
+      ctx.fillStyle = THEME.TEXT_BRIGHT;
+      card.lines.forEach((ln, idx) => {
+        ctx.fillText(ln, contentX + 12, curY + headH + idx * lineH + lineH * 0.5);
+      });
+
+      curY += boxH + cardGap;
+    }
+    ctx.restore();
+
+    // Primary Full-Width CTA: ► LAUNCH LIVE RANKED SHIFT [ENTER]
+    drawChromeButton(
+      ctx,
+      { x: contentX, y: priY, width: contentW, height: priH },
+      locked
+        ? `${SEMIOTIC_ICONS.PLAY} LAUNCH LIVE RANKED SHIFT`
+        : `${SEMIOTIC_ICONS.PLAY} LAUNCH LIVE RANKED SHIFT [ENTER]`,
+      {
+        id: APPROACH_UI_IDS.TUTORIAL_LAUNCH_RANKED,
+        accent: 'amber',
+        active: !locked,
+        disabled: locked,
+        hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_LAUNCH_RANKED,
+        fontPx: 14,
+      },
+      this.buttons
+    );
+
+    // Secondary 3-Button Row: [◈ OPEN 3-TAB FIELD MANUAL] | [↻ REPLAY DRILL] | [◄ BRIEFING MENU]
+    const btnGap = 8;
+    const manualW = Math.floor(contentW * 0.44);
+    const remW = contentW - manualW - btnGap * 2;
+    const replayW = Math.floor(remW * 0.50);
+    const menuW = remW - replayW;
+
+    drawChromeButton(
+      ctx,
+      { x: contentX, y: footerY, width: manualW, height: secH },
+      `${SEMIOTIC_ICONS.DIAMOND} OPEN 3-TAB FIELD MANUAL`,
+      {
+        id: APPROACH_UI_IDS.TUTORIAL_OPEN_MANUAL,
+        accent: 'cyan',
+        disabled: locked,
+        hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_OPEN_MANUAL,
+        fontPx: 13,
+      },
+      this.buttons
+    );
+
+    drawChromeButton(
+      ctx,
+      { x: contentX + manualW + btnGap, y: footerY, width: replayW, height: secH },
+      `${SEMIOTIC_ICONS.REPLAY} REPLAY DRILL`,
+      {
+        id: APPROACH_UI_IDS.TUTORIAL_REPLAY,
+        accent: 'green',
+        disabled: locked,
+        hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_REPLAY,
+        fontPx: 13,
+      },
+      this.buttons
+    );
+
+    drawChromeButton(
+      ctx,
+      { x: contentX + manualW + btnGap + replayW + btnGap, y: footerY, width: menuW, height: secH },
+      '◄ BRIEFING MENU',
+      {
+        id: APPROACH_UI_IDS.TUTORIAL_BRIEFING_MENU,
+        accent: 'muted',
+        disabled: locked,
+        hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_BRIEFING_MENU,
+        fontPx: 13,
+      },
+      this.buttons
+    );
+  }
+
+  // ===========================================================================
+  // 3-TAB WIKI-STYLE RAPCON FIELD MANUAL & SCORING REFERENCE MODAL
+  // (Shared cleanly by Graduation Manual view AND standalone [P]/[H]/Briefing Manual!)
   // ===========================================================================
   private drawRapconFieldManualModal(
     ctx: CanvasRenderingContext2D,
@@ -2350,12 +2531,13 @@ export class ApproachHudRenderer {
           ? 'CERTIFICATION COMPLETE // RAPCON FIELD MANUAL'
           : 'LV-118 RAPCON FIELD MANUAL & SCORING',
         subtitle: isGrad
-          ? 'DRILL 6/6 · SELF-PACED SCORING & OPERATIONS REFERENCE · [1–3] / [← →] TABS'
+          ? 'CERTIFICATION COMPLETE · 3-TAB OPERATIONS REFERENCE · [1–3] / [← →] TABS'
           : 'SIMULATION PAUSED · [1–3] / [← →] SWITCH TABS · [ESC] CLOSE',
-        maxWidth: 900,
-        maxHeight: 590,
+        maxWidth: 920,
+        maxHeight: 604,
         scrimTopY: TOP_CHROME_BAR_HEIGHT,
         accentColor: THEME.ACCENT_CYAN,
+        isolateHitboxes: true,
         rightBadge: isGrad
           ? locked
             ? { text: `LOCKED ${lockoutSec.toFixed(1)}S`, tone: 'amber' }
@@ -2410,18 +2592,31 @@ export class ApproachHudRenderer {
       this.drawManualTabAirspace(ctx, contentX, bodyY, contentW, bodyH);
     }
 
-    // 2. Self-Paced Footer Buttons (NEVER snaps away; 0.8s arrival lockout protects Graduation buttons!)
+    // 2. Self-Paced Footer Buttons
     const btnH = 36;
     const btnGap = 8;
     if (isGrad) {
-      const launchW = Math.floor(contentW * 0.44);
-      const remW = contentW - launchW - btnGap * 2;
-      const replayW = Math.floor(remW * 0.48);
-      const menuW = remW - replayW;
+      const backW = Math.floor(contentW * 0.30);
+      const launchW = Math.floor(contentW * 0.45);
+      const replayW = contentW - backW - launchW - btnGap * 2;
 
       drawChromeButton(
         ctx,
-        { x: contentX, y: footerY, width: launchW, height: btnH },
+        { x: contentX, y: footerY, width: backW, height: btnH },
+        '◄ BACK TO GRADUATION',
+        {
+          id: APPROACH_UI_IDS.TUTORIAL_BACK_TO_GRADUATION,
+          accent: 'cyan',
+          disabled: locked,
+          hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_BACK_TO_GRADUATION,
+          fontPx: 13,
+        },
+        this.buttons
+      );
+
+      drawChromeButton(
+        ctx,
+        { x: contentX + backW + btnGap, y: footerY, width: launchW, height: btnH },
         locked
           ? `${SEMIOTIC_ICONS.PLAY} LAUNCH LIVE RANKED SHIFT`
           : `${SEMIOTIC_ICONS.PLAY} LAUNCH LIVE RANKED SHIFT [ENTER]`,
@@ -2438,32 +2633,18 @@ export class ApproachHudRenderer {
 
       drawChromeButton(
         ctx,
-        { x: contentX + launchW + btnGap, y: footerY, width: replayW, height: btnH },
+        {
+          x: contentX + backW + btnGap + launchW + btnGap,
+          y: footerY,
+          width: replayW,
+          height: btnH,
+        },
         `${SEMIOTIC_ICONS.REPLAY} REPLAY DRILL`,
         {
           id: APPROACH_UI_IDS.TUTORIAL_REPLAY,
-          accent: 'cyan',
-          disabled: locked,
-          hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_REPLAY,
-          fontPx: 13,
-        },
-        this.buttons
-      );
-
-      drawChromeButton(
-        ctx,
-        {
-          x: contentX + launchW + btnGap + replayW + btnGap,
-          y: footerY,
-          width: menuW,
-          height: btnH,
-        },
-        '◄ BRIEFING MENU',
-        {
-          id: APPROACH_UI_IDS.TUTORIAL_BRIEFING_MENU,
           accent: 'green',
           disabled: locked,
-          hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_BRIEFING_MENU,
+          hovered: hoveredButtonId === APPROACH_UI_IDS.TUTORIAL_REPLAY,
           fontPx: 13,
         },
         this.buttons
@@ -2533,6 +2714,39 @@ export class ApproachHudRenderer {
     ctx.stroke();
   }
 
+  /**
+   * Pixel-accurate wrapper for `LEAD: body text` bullets where the lead renders in `data` font
+   * and body text renders in `prose` font — ZERO hard line cap, ZERO right-edge overflow in Clean or 1979 CRT!
+   */
+  private wrapLeadBullet(
+    ctx: CanvasRenderingContext2D,
+    lead: string,
+    text: string,
+    maxW: number
+  ): { lead: string; leadW: number; firstRest: string; contLines: string[] } {
+    ctx.font = font('data', 12);
+    const leadW = Math.min(maxW - 12, Math.ceil(ctx.measureText(lead).width));
+    const firstAvail = Math.max(24, maxW - leadW - 5);
+
+    ctx.font = font('prose', 12);
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    let firstRest = '';
+    let idx = 0;
+    while (idx < words.length) {
+      const cand = firstRest ? `${firstRest} ${words[idx]}` : words[idx];
+      if (ctx.measureText(cand).width <= firstAvail) {
+        firstRest = cand;
+        idx++;
+      } else {
+        break;
+      }
+    }
+
+    const remaining = words.slice(idx).join(' ');
+    const contLines = remaining ? wrapTextLines(ctx, remaining, maxW) : [];
+    return { lead, leadW, firstRest, contLines };
+  }
+
   private drawManualTabScoring(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -2542,23 +2756,31 @@ export class ApproachHudRenderer {
   ): void {
     ctx.save();
     const gap = 8;
-    const topH = Math.round(Math.min(156, Math.max(134, h * 0.36)));
-    const midH = Math.round(Math.min(164, Math.max(134, h * 0.39)));
-    const botH = Math.max(72, h - topH - midH - gap * 2);
+    const topH = Math.round(Math.min(156, Math.max(134, h * 0.355)));
+    const midH = Math.round(Math.min(176, Math.max(142, h * 0.405)));
+    const botH = Math.max(76, h - topH - midH - gap * 2);
 
     const colGap = 10;
-    const leftW = Math.floor((w - colGap) * 0.455);
+    const leftW = Math.floor((w - colGap) * 0.45);
     const rightX = x + leftW + colGap;
     const rightW = w - leftW - colGap;
 
-    // 1. Top-Left: Base Landing & Departure Points Table
-    this.drawManualPanelBox(ctx, x, y, leftW, topH, 'BASE LANDING & DEPARTURE POINTS', THEME.TEXT_PRIMARY);
+    // 1. Top-Left: Base Landing & Departure Points Table (all scale × Clean Mult × CRT)
+    this.drawManualPanelBox(
+      ctx,
+      x,
+      y,
+      leftW,
+      topH,
+      'BASE POINTS (× CLEAN MULT × CRT)',
+      THEME.TEXT_PRIMARY
+    );
     const baseRows: Array<{ label: string; pts: string; color: string }> = [
       { label: 'UD-4 DROPSHIP (PAD α)', pts: '350 PTS', color: THEME.TEXT_PRIMARY },
       { label: 'SALVAGE TUG (CRADLE)', pts: '425 PTS', color: THEME.ACCENT_CYAN },
       { label: 'HEAVY HAULER (ILS RWY)', pts: '500 PTS', color: THEME.ACCENT_AMBER_HI },
       { label: 'MAYDAY POD (ANY OPEN)', pts: '1,200 (3×)', color: THEME.ALERT_RED_TEXT },
-      { label: 'CLEAN DEPARTURE ([D])', pts: '450 PTS', color: '#55FFEE' },
+      { label: 'DEPARTURE ([D], 1.4s ROLL)', pts: '450 PTS', color: '#55FFEE' },
     ];
     const rowAreaH = topH - 28;
     const rowStep = Math.floor(rowAreaH / baseRows.length);
@@ -2576,21 +2798,21 @@ export class ApproachHudRenderer {
       ctx.fillText(r.pts, x + leftW - 10, ry);
     });
 
-    // 2. Top-Right: Clean Shift Multiplier & Streak Comeback Commendations
+    // 2. Top-Right: Clean Shift Multiplier & Flat Streak Commendations (× CRT)
     this.drawManualPanelBox(
       ctx,
       rightX,
       y,
       rightW,
       topH,
-      'CLEAN MULT (1–5×) & STREAK COMMENDATIONS',
+      'CLEAN MULT (1–5×) & STREAKS (FLAT × CRT)',
       THEME.ACCENT_AMBER_HI
     );
     const multRows: Array<{ delta: string; rule: string; color: string }> = [
       { delta: '+0.25×', rule: 'Clean landing or departure (no CA)', color: THEME.TEXT_PRIMARY },
-      { delta: '5/10/15', rule: 'Streak bonuses: +500 / +1,000 / +1,500', color: THEME.ACCENT_CYAN },
-      { delta: '20 STK', rule: '+1 ICC SEAL +2,000 (+2,500 FLAWLESS at 3/3!)', color: '#7EF0D0' },
-      { delta: '-0.50×', rule: '<3 NM CA or R-118 (-0.25× dep >38s)', color: THEME.ALERT_RED_TEXT },
+      { delta: '5/10/15', rule: 'Flat × CRT: +500 / +1,000 / +1,500', color: THEME.ACCENT_CYAN },
+      { delta: '20 STK', rule: '+1 Seal +2,000 (+2,500 FLAWLESS @ 3/3)', color: '#7EF0D0' },
+      { delta: '-0.50×', rule: 'CA (<3 NM) or R-118 (-0.25× dep >38s)', color: THEME.ALERT_RED_TEXT },
       { delta: '1.50×', rule: '1979 CRT Mode multiplies ALL score!', color: THEME.ACCENT_AMBER_HI },
     ];
     const mStep = Math.floor((topH - 28) / multRows.length);
@@ -2607,7 +2829,7 @@ export class ApproachHudRenderer {
       drawEllipsizedText(ctx, m.rule, rightX + ruleOffset, ry, rightW - ruleOffset - 10);
     });
 
-    // 3. Middle: Skill & Tactical Bonuses Table (all 5 active hooks!)
+    // 3. Middle: Skill & Tactical Bonuses (clearly distinguishing × Mult × CRT vs Flat × CRT!)
     const midY = y + topH + gap;
     this.drawManualPanelBox(
       ctx,
@@ -2615,40 +2837,40 @@ export class ApproachHudRenderer {
       midY,
       w,
       midH,
-      'SKILL & TACTICAL BONUSES (ADDED BEFORE 1.5× 1979 CRT MULT)',
+      'SKILL BONUSES — SCALING (× MULT × CRT) vs FLAT (× CRT)',
       THEME.ACCENT_CYAN
     );
     const bonuses: Array<{ tag: string; desc: string; color: string }> = [
       {
-        tag: '+800 MEDEVAC EXPRESS',
-        desc: 'Land MEDEVAC on Pad α or any active RWY within 25s (0 penalty after).',
+        tag: '+800 MEDEVAC (× MULT)',
+        desc: 'Pad α / any active RWY <=25s (× Clean Mult × CRT; 0 penalty after).',
         color: '#8CF8FF',
       },
       {
-        tag: '+300 GAP LAUNCH',
-        desc: 'Launch departure [D] within 6.0s of touchdown on clear final (× mult).',
+        tag: '+300 GAP LAUNCH (× MULT)',
+        desc: 'Clear [D] <=6s post-landing, FINAL CLEAR & 0 CA (× Clean Mult × CRT).',
         color: '#55FFEE',
       },
       {
-        tag: '+500 SEQUENCED',
-        desc: 'Tight same-zone landing w/o CA (9.5s RWY · 8.2s Cradle · 6.0s Pad α).',
+        tag: '+500 SEQUENCED (FLAT)',
+        desc: 'Same-zone landing w/o CA: 9.5s RWY · 8.2s Cradle · 6.0s Pad α (× CRT).',
         color: THEME.ACCENT_CYAN,
       },
       {
-        tag: '+250 TEXTBOOK 30° ILS',
-        desc: 'Heavy Hauler outer-FAF localizer lock at 12°–36° angle (1×/Heavy).',
+        tag: '+250 TEXTBOOK 30° (FLAT)',
+        desc: 'Heavy outer-FAF ILS lock at 12°–36° angle, 1×/Heavy (× CRT only).',
         color: THEME.TEXT_PRIMARY,
       },
       {
-        tag: '+750 FUMES SAVE',
-        desc: 'Touch down a BINGO or MAYDAY flight with <= 5.0s fuel (gold wave).',
+        tag: '+750 FUMES SAVE (FLAT)',
+        desc: 'Land BINGO or MAYDAY with <=5.0s fuel left — gold wave (× CRT only).',
         color: THEME.ACCENT_AMBER_HI,
       },
     ];
     const bStep = Math.floor((midH - 28) / bonuses.length);
-    const tagColW = Math.min(216, Math.floor(w * 0.27));
-    const descX = x + 10 + tagColW + 10;
-    const descAvailW = w - tagColW - 30;
+    const tagColW = Math.min(234, Math.floor(w * 0.275));
+    const descX = x + 10 + tagColW + 8;
+    const descAvailW = w - tagColW - 28;
     bonuses.forEach((b, idx) => {
       const ry = midY + 27 + idx * bStep + bStep * 0.46;
       ctx.font = font('data', 12);
@@ -2661,7 +2883,7 @@ export class ApproachHudRenderer {
       drawEllipsizedText(ctx, b.desc, descX, ry, descAvailW);
     });
 
-    // 4. Bottom: Speed / Holding Efficiency Clarification Callout
+    // 4. Bottom: Exact Scoring Formula & Speed / Holding Efficiency Callout
     const botY = midY + midH + gap;
     ctx.fillStyle = 'rgba(42, 24, 4, 0.72)';
     ctx.fillRect(x, botY, w, botH);
@@ -2675,17 +2897,17 @@ export class ApproachHudRenderer {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = THEME.ACCENT_AMBER_HI;
-    ctx.fillText('DOES SPEED OR HOLDING MULTIPLY POINTS?', x + 12, botY + 14);
+    ctx.fillText('FORMULA & SPEED / HOLD EFFICIENCY', x + 12, botY + 13);
 
     ctx.font = font('prose', 12);
     ctx.fillStyle = '#FFF4DA';
     const noteText =
-      "Speed (SLOW/STD/FAST) and stacked holds (0.35× fuel) don't multiply points directly — use them to stage waves cleanly, chain +800 MEDEVAC / +300 GAP / +500 SEQ bonuses, and reach 20 Clean Ops to restore +1 ICC Safety Seal.";
-    const noteLineH = botH >= 88 ? 17.5 : 15.5;
-    const maxNoteLines = Math.max(2, Math.min(3, Math.floor((botH - 24) / noteLineH)));
-    const noteLines = wrapTextLines(ctx, noteText, w - 24, maxNoteLines);
+      "Score = [(Base + MEDEVAC/GAP) × Clean Mult + Flat Bonuses/Streaks] × CRT. Speed (SLOW/STD/FAST) & stacked holds (0.35× fuel) don't multiply points directly — use them to prevent CA, chain bonuses, and reach 20 Clean Ops for +1 ICC Seal.";
+    const noteLines = wrapTextLines(ctx, noteText, w - 24);
+    const noteAvailH = Math.max(30, botH - 24);
+    const noteLineH = Math.min(16.5, Math.max(13.5, noteAvailH / Math.max(1, noteLines.length)));
     noteLines.forEach((ln, idx) => {
-      ctx.fillText(ln, x + 12, botY + 32 + idx * noteLineH);
+      ctx.fillText(ln, x + 12, botY + 26 + idx * noteLineH + noteLineH * 0.35);
     });
 
     ctx.restore();
@@ -2700,36 +2922,36 @@ export class ApproachHudRenderer {
   ): void {
     ctx.save();
     const gap = 8;
-    const topH = Math.round(Math.min(204, Math.max(170, h * 0.48)));
+    const topH = Math.round(Math.min(204, Math.max(178, h * 0.46)));
     const botY = y + topH + gap;
-    const botH = Math.max(138, h - topH - gap);
+    const botH = Math.max(150, h - topH - gap);
 
-    // 1. Top Full-Width Table: 4 Fleet Profiles + Auto Turn-Radius Smoothing
+    // 1. Top Full-Width Table: 5 Accurate Fleet Profiles (distinct MEDEVAC vs MAYDAY gates!) + Turn Smoothing
     this.drawManualPanelBox(
       ctx,
       x,
       y,
       w,
       topH,
-      'FLEET PROFILES, TURN ENVELOPES & ENDURANCE',
+      'FLEET PROFILES, LANDING GATES & ENDURANCE',
       THEME.ACCENT_CYAN
     );
 
     const colCraft = x + 10;
-    const colSpd = x + Math.round(w * 0.195);
-    const colTurn = x + Math.round(w * 0.295);
-    const colGate = x + Math.round(w * 0.575);
-    const colFuel = x + Math.round(w * 0.785);
+    const colSpd = x + Math.round(w * 0.184);
+    const colTurn = x + Math.round(w * 0.264);
+    const colGate = x + Math.round(w * 0.522);
+    const colFuel = x + Math.round(w * 0.805);
 
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.font = font('micro', 12);
     ctx.fillStyle = THEME.TEXT_SECONDARY;
-    const hdrY = y + 34;
+    const hdrY = y + 32;
     ctx.fillText('CRAFT', colCraft, hdrY);
     ctx.fillText('SPEED', colSpd, hdrY);
     ctx.fillText('TURN RATE / RADIUS', colTurn, hdrY);
-    ctx.fillText('GATE', colGate, hdrY);
+    ctx.fillText('VALID GATES', colGate, hdrY);
     ctx.fillText('FUEL / JKR / BNG', colFuel, hdrY);
 
     const profiles: Array<{
@@ -2744,15 +2966,23 @@ export class ApproachHudRenderer {
         craft: 'UD-4 DROPSHIP',
         spd: '220 KT',
         turn: 'TIGHT · 66°/s (~0.48 NM)',
-        gate: 'PAD α (MED: ANY)',
+        gate: 'PAD α (360°)',
         fuel: '115s · 40s · 18s',
         color: THEME.TEXT_PRIMARY,
+      },
+      {
+        craft: 'MEDEVAC (UD-4)',
+        spd: '220 KT',
+        turn: 'TIGHT · 66°/s (~0.48 NM)',
+        gate: 'PAD α / ANY ACTIVE RWY',
+        fuel: '25s EXP (+800×)',
+        color: '#8CF8FF',
       },
       {
         craft: 'SALVAGE TUG',
         spd: '175 KT',
         turn: 'MED · 42°/s (~0.60 NM)',
-        gate: 'CRADLE (240°)',
+        gate: 'CRADLE (240° SW, FIXED)',
         fuel: '135s · 45s · 20s',
         color: THEME.ACCENT_CYAN,
       },
@@ -2760,7 +2990,7 @@ export class ApproachHudRenderer {
         craft: 'HEAVY HAULER',
         spd: '150 KT',
         turn: 'WIDE · 26°/s (~0.83 NM)',
-        gate: 'ILS >5NM FAF',
+        gate: 'ILS >5NM FAF (<=45°)',
         fuel: '165s · 52s · 24s',
         color: THEME.ACCENT_AMBER_HI,
       },
@@ -2768,20 +2998,21 @@ export class ApproachHudRenderer {
         craft: 'MAYDAY POD',
         spd: '260 KT',
         turn: 'AGILE · 72°/s (~0.52 NM)',
-        gate: 'ANY OPEN',
+        gate: 'ANY OPEN (INCL. CRADLE)',
         fuel: '30s+ BINGO!',
         color: THEME.ALERT_RED_TEXT,
       },
     ];
 
-    const smoothNoteH = 42;
-    const rowsAvailH = topH - 46 - smoothNoteH;
+    const smoothNoteH = 38;
+    const rowsStartY = y + 41;
+    const rowsAvailH = topH - 42 - smoothNoteH;
     const rStep = Math.floor(rowsAvailH / profiles.length);
     profiles.forEach((p, idx) => {
-      const ry = y + 48 + idx * rStep + rStep * 0.45;
+      const ry = rowsStartY + idx * rStep + rStep * 0.5;
       if (idx % 2 === 1) {
         ctx.fillStyle = 'rgba(12, 30, 20, 0.45)';
-        ctx.fillRect(x + 6, y + 44 + idx * rStep, w - 12, rStep);
+        ctx.fillRect(x + 6, rowsStartY + idx * rStep, w - 12, rStep);
       }
       ctx.font = font('data', 12);
       ctx.fillStyle = p.color;
@@ -2791,12 +3022,18 @@ export class ApproachHudRenderer {
       ctx.fillStyle = THEME.TEXT_BRIGHT;
       drawEllipsizedText(ctx, p.spd, colSpd, ry, colTurn - colSpd - 6);
       drawEllipsizedText(ctx, p.turn, colTurn, ry, colGate - colTurn - 6);
+      ctx.fillStyle = p.color === '#8CF8FF' ? '#8CF8FF' : THEME.TEXT_BRIGHT;
       drawEllipsizedText(ctx, p.gate, colGate, ry, colFuel - colGate - 6);
-      ctx.fillStyle = p.color === THEME.ALERT_RED_TEXT ? THEME.ALERT_RED_TEXT : THEME.TEXT_SECONDARY;
+      ctx.fillStyle =
+        p.color === THEME.ALERT_RED_TEXT
+          ? THEME.ALERT_RED_TEXT
+          : p.color === '#8CF8FF'
+            ? '#8CF8FF'
+            : THEME.TEXT_SECONDARY;
       drawEllipsizedText(ctx, p.fuel, colFuel, ry, x + w - colFuel - 8);
     });
 
-    // Automatic turn-radius path smoothing callout inside Fleet panel (2 wrapped lines — zero ellipsis!)
+    // Automatic turn-radius path smoothing callout inside Fleet panel (zero truncation!)
     const smY = y + topH - smoothNoteH;
     ctx.fillStyle = 'rgba(8, 30, 36, 0.72)';
     ctx.fillRect(x + 6, smY, w - 12, smoothNoteH - 4);
@@ -2804,20 +3041,21 @@ export class ApproachHudRenderer {
     ctx.fillStyle = THEME.ACCENT_CYAN;
     const smLines = wrapTextLines(
       ctx,
-      'AUTO TURN-RADIUS SMOOTHING: Sharp drags dynamically curve to each craft’s real turn radius (wider on Heavy / FAST — zero waypoint orbit loops).',
-      w - 24,
-      2
+      'AUTO TURN-RADIUS SMOOTHING: Sharp drags curve to each craft’s real turn radius (wider on Heavy / FAST — zero orbit loops).',
+      w - 24
     );
     if (smLines.length <= 1) {
       ctx.fillText(smLines[0] ?? '', x + 12, smY + (smoothNoteH - 4) * 0.5 + 0.5);
     } else {
-      ctx.fillText(smLines[0], x + 12, smY + 11);
-      ctx.fillText(smLines[1], x + 12, smY + 27);
+      const smStep = Math.min(15, (smoothNoteH - 8) / smLines.length);
+      smLines.forEach((ln, idx) => {
+        ctx.fillText(ln, x + 12, smY + 4 + idx * smStep + smStep * 0.5);
+      });
     }
 
     // 2. Bottom Left: Tactical Speed Modes
     const colGap = 10;
-    const leftW = Math.floor((w - colGap) * 0.45);
+    const leftW = Math.floor((w - colGap) * 0.42);
     const rightX = x + leftW + colGap;
     const rightW = w - leftW - colGap;
 
@@ -2851,29 +3089,28 @@ export class ApproachHudRenderer {
         color: THEME.ACCENT_AMBER_HI,
       },
     ];
-    const spStep = Math.floor((botH - 32) / speedRows.length);
+    const spAvailH = botH - 36;
+    const spStep = Math.floor(spAvailH / speedRows.length);
     speedRows.forEach((s, idx) => {
-      const sy = botY + 32 + idx * spStep;
+      const sy = botY + 30 + idx * spStep;
       ctx.font = font('data', 12);
       ctx.fillStyle = s.color;
       ctx.fillText(s.pill, x + 10, sy + 8);
 
       ctx.font = font('micro', 12);
       ctx.fillStyle = THEME.TEXT_BRIGHT;
-      drawEllipsizedText(ctx, s.stats, x + 64, sy + 8, leftW - 74);
+      drawEllipsizedText(ctx, s.stats, x + 62, sy + 8, leftW - 72);
 
       ctx.font = font('prose', 12);
       ctx.fillStyle = THEME.TEXT_SECONDARY;
-      const dLines = wrapTextLines(ctx, s.desc, leftW - 20, 2);
-      if (dLines.length <= 1) {
-        ctx.fillText(dLines[0] ?? '', x + 10, sy + 26);
-      } else {
-        ctx.fillText(dLines[0], x + 10, sy + 24);
-        ctx.fillText(dLines[1], x + 10, sy + 40);
-      }
+      const dLines = wrapTextLines(ctx, s.desc, leftW - 20);
+      const dStep = dLines.length > 1 ? 14.5 : 16;
+      dLines.forEach((dln, dIdx) => {
+        ctx.fillText(dln, x + 10, sy + 24 + dIdx * dStep);
+      });
     });
 
-    // 3. Bottom Right: 3 Vertically Stacked Holding Fixes & RMB / [W] Smart Hold
+    // 3. Bottom Right: 3 Vertically Stacked Holding Fixes & Protected Hold-Exit (exact radii, ZERO truncation!)
     this.drawManualPanelBox(
       ctx,
       rightX,
@@ -2884,24 +3121,30 @@ export class ApproachHudRenderer {
       '#7EF0D0'
     );
     const holdBullets = [
-      '3 Stacked Fixes (KRATO, BOREA, VEXIS): 3.5K/4.5K/5.5K ft (3/3 max), ZERO CA between stacked levels!',
-      '0.35× max-endurance fuel burn in hold — stage waves cleanly during flips, storms, or MAYDAYs.',
-      'RMB (Blip or Strip) / [W] = Smart Hold / Safe Wave-Off: conflict- & MOA-safe route into nearest open fix.',
-      'Ladder-Down Drag: dragging off a stacked fix automatically grabs the lowest-fuel craft first!',
+      '3 Stacked Fixes (KRATO, BOREA, VEXIS): FL35/FL45/FL55 (3/3 max), 0.35× fuel while HOLDING, 0 CA inside 5.4 NM stack radius.',
+      'Protected Hold-Exit: Released birds hold shelf altitude (340 ft/s climb/descent) until >=3.4 NM from fix & >=3.25 NM from peers (max 5.8 NM).',
+      'RMB (Blip/Strip) or [W]: Smart Hold / Safe Wave-Off routes conflict- & MOA-safe into nearest open fix (AIM 5-3-8 entry).',
+      'Ladder-Down Release: Dragging off a stack pulls lowest-fuel craft first (then lowest shelf).',
     ];
     ctx.font = font('prose', 12);
+    const wrappedHoldBullets = holdBullets.map((b) => wrapTextLines(ctx, `• ${b}`, rightW - 20));
+    const totalHoldLines = wrappedHoldBullets.reduce((acc, ls) => acc + ls.length, 0);
+    const holdAvailH = Math.max(90, botH - 32);
+    const holdParaGap = totalHoldLines >= 11 ? 3 : 4.5;
+    const totalHoldGaps = Math.max(0, wrappedHoldBullets.length - 1) * holdParaGap;
+    const hLineStep = Math.min(
+      16.5,
+      Math.max(13.2, (holdAvailH - totalHoldGaps) / Math.max(1, totalHoldLines))
+    );
+
     ctx.fillStyle = THEME.TEXT_BRIGHT;
-    let hy = botY + 33;
-    const hLineStep = botH >= 195 ? 16.5 : 15;
-    for (const bullet of holdBullets) {
-      if (hy > botY + botH - 8) break;
-      const lines = wrapTextLines(ctx, `• ${bullet}`, rightW - 20, 2);
+    let hy = botY + 28 + hLineStep * 0.5;
+    for (const lines of wrappedHoldBullets) {
       for (const ln of lines) {
-        if (hy > botY + botH - 6) break;
         ctx.fillText(ln, rightX + 10, hy);
         hy += hLineStep;
       }
-      hy += 4;
+      hy += holdParaGap;
     }
 
     ctx.restore();
@@ -2916,9 +3159,9 @@ export class ApproachHudRenderer {
   ): void {
     ctx.save();
     const gap = 8;
-    const topH = Math.round(Math.min(206, Math.max(170, h * 0.49)));
+    const topH = Math.round(Math.min(226, Math.max(186, h * 0.52)));
     const botY = y + topH + gap;
-    const botH = Math.max(134, h - topH - gap);
+    const botH = Math.max(150, h - topH - gap);
 
     const colGap = 10;
     const leftW = Math.floor((w - colGap) * 0.48);
@@ -2932,35 +3175,41 @@ export class ApproachHudRenderer {
       bh: number,
       bullets: Array<{ lead: string; text: string; color: string }>
     ): void => {
-      let cy = by + 33;
-      const lineStep = bh >= 190 ? 16.5 : 15;
-      for (const b of bullets) {
-        if (cy > by + bh - 8) break;
-        // Measure wrap in bold `data` font so line 0 (`data` lead + `prose` body) NEVER overflows or clips!
+      const innerMaxW = bw - 20;
+      const wrapped = bullets.map((b) => ({
+        color: b.color,
+        ...this.wrapLeadBullet(ctx, b.lead, b.text, innerMaxW),
+      }));
+      const totalLines = wrapped.reduce((acc, wb) => acc + 1 + wb.contLines.length, 0);
+      const availH = Math.max(80, bh - 32);
+      const paraGap = totalLines >= 10 ? 3.5 : 5;
+      const totalGaps = Math.max(0, wrapped.length - 1) * paraGap;
+      const lineStep = Math.min(
+        16.5,
+        Math.max(13.4, (availH - totalGaps) / Math.max(1, totalLines))
+      );
+
+      let cy = by + 28 + lineStep * 0.5;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      for (const wb of wrapped) {
         ctx.font = font('data', 12);
-        const full = `${b.lead} ${b.text}`;
-        const lines = wrapTextLines(ctx, full, bw - 20, 2);
-        lines.forEach((ln, idx) => {
-          if (cy > by + bh - 6) return;
-          if (idx === 0) {
-            ctx.font = font('data', 12);
-            ctx.fillStyle = b.color;
-            const leadW = Math.min(bw - 24, Math.ceil(ctx.measureText(b.lead).width));
-            ctx.fillText(b.lead, bx + 10, cy);
-            const rest = ln.slice(b.lead.length).trimStart();
-            if (rest) {
-              ctx.font = font('prose', 12);
-              ctx.fillStyle = THEME.TEXT_BRIGHT;
-              ctx.fillText(rest, bx + 10 + leadW + 5, cy);
-            }
-          } else {
-            ctx.font = font('prose', 12);
-            ctx.fillStyle = THEME.TEXT_BRIGHT;
-            ctx.fillText(ln, bx + 10, cy);
-          }
+        ctx.fillStyle = wb.color;
+        ctx.fillText(wb.lead, bx + 10, cy);
+        if (wb.firstRest) {
+          ctx.font = font('prose', 12);
+          ctx.fillStyle = THEME.TEXT_BRIGHT;
+          ctx.fillText(wb.firstRest, bx + 10 + wb.leadW + 5, cy);
+        }
+        cy += lineStep;
+
+        ctx.font = font('prose', 12);
+        ctx.fillStyle = THEME.TEXT_BRIGHT;
+        for (const cln of wb.contLines) {
+          ctx.fillText(cln, bx + 10, cy);
           cy += lineStep;
-        });
-        cy += 4.5;
+        }
+        cy += paraGap;
       }
     };
 
@@ -2971,7 +3220,7 @@ export class ApproachHudRenderer {
       y,
       leftW,
       topH,
-      'AIRSPACE, DUAL RUNWAYS & REVERSALS',
+      'AIRSPACE, DUAL RUNWAYS & WIND FLIPS',
       THEME.TEXT_PRIMARY
     );
     drawBullets(x, y, leftW, topH, [
@@ -2986,75 +3235,75 @@ export class ApproachHudRenderer {
         color: THEME.ACCENT_AMBER_HI,
       },
       {
-        lead: 'CHARLIE RWY 36/18:',
-        text: 'Opens at 15 LND with quartering headwinds.',
+        lead: 'CROSSWIND RWY 36/18:',
+        text: 'Opens Phase CHARLIE (15 LND) with quartering winds.',
         color: THEME.ACCENT_CYAN,
       },
       {
-        lead: 'DELTA WIND FLIPS:',
-        text: '10s warning; <2.5 NM DH lands, outer safe wave-off.',
+        lead: 'WIND FLIPS (DELTA+):',
+        text: '10s warning; established HEAVY <=2.5 NM DH lands, outer waves off (MEDEVAC/MAYDAY finish).',
         color: THEME.ACCENT_AMBER_HI,
       },
     ]);
 
-    // 2. Top-Right: LETHAL RED vs NON-LETHAL VIOLET Hazards & Departures
+    // 2. Top-Right: LETHAL RED vs NON-LETHAL VIOLET Hazards, Bogeys, 2-Ships & Departures
     this.drawManualPanelBox(
       ctx,
       rightX,
       y,
       rightW,
       topH,
-      'HAZARDS: LETHAL RED vs NON-LETHAL VIOLET',
+      'HAZARDS: LETHAL RED vs VIOLET & DEPARTURES',
       '#B184FF'
     );
     drawBullets(rightX, y, rightW, topH, [
       {
         lead: 'R-118 // HOT (RED):',
-        text: 'LETHAL SW MOA. Entry -0.5×; 2.8s cracks Seal!',
+        text: 'LETHAL MOA! Immediate -0.50× entry hit; 2.8s breaches Seal.',
         color: THEME.ALERT_RED_TEXT,
       },
       {
         lead: 'ION STATIC (VIOLET):',
-        text: 'NON-LETHAL (0 DMG)! Comms jam only — locked paths fly safely through.',
+        text: 'NON-LETHAL (0 DMG)! Comms jam only — locked paths fly safely.',
         color: '#C49BFF',
       },
       {
         lead: 'BOGEYS & 2-SHIPS:',
-        text: 'DELTA+. No-XPDR bogeys (>=3 NM) & paired dropships.',
+        text: 'DELTA+. No-XPDR bogeys (>=3 NM) & paired 2-SHIP dropships (3.6 NM apart).',
         color: THEME.ACCENT_AMBER_HI,
       },
       {
         lead: 'DEPARTURES [D]:',
-        text: 'Live FINAL CLEAR/BUSY (+450; +300 GAP <6s).',
+        text: 'FINAL CLEAR/BUSY (+450; +300× GAP <6s; -0.25× >38s). Vectorable after 1.4s roll!',
         color: '#55FFEE',
       },
     ]);
 
-    // 3. Bottom Full-Width: 3.0 NM Separation, Comeback Seals & De-Clumped Phase Arc
+    // 3. Bottom Full-Width: 3.0 NM CA vs 0.85 NM Collision, ICC Seal Streak Wipe & 5-Phase Arc
     this.drawManualPanelBox(
       ctx,
       x,
       botY,
       w,
       botH,
-      'SEPARATION, COMEBACK SEALS & 5-PHASE SHIFT ARC',
+      'SEPARATION, ICC SEALS & 5-PHASE SHIFT ARC',
       THEME.ACCENT_AMBER_HI
     );
 
     const sealBullets: Array<{ lead: string; text: string; color: string }> = [
       {
-        lead: '3.0 NM SEPARATION:',
-        text: '<3.0 NM triggers CA (-0.50× mult); <0.85 NM collides. Vertically stacked holds (3.5K/4.5K/5.5K) have ZERO CA!',
+        lead: '3.0 NM CA vs 0.85 NM CRASH:',
+        text: '<3.0 NM CA docks -0.50× (keeps streak intact); <0.85 NM collides! Stacked holds (5.4 NM) & exiting shelves have 0 CA.',
         color: THEME.ACCENT_AMBER_HI,
       },
       {
         lead: 'ICC SEALS & COMEBACK:',
-        text: 'Collisions, Flameouts, or R-118 crack 1 Seal & reset mult. Reach 20 Clean Ops to restore +1 Seal (+2,000)!',
+        text: 'Collision, Flameout, or 2.8s R-118 loses 1 Seal, resets mult to 1.00× AND wipes cleanStreak = 0! Reach 20 Clean Ops for +1 Seal (+2,000; +2,500 at 3/3).',
         color: THEME.ALERT_RED_TEXT,
       },
       {
         lead: '5-PHASE ARC:',
-        text: 'ALPHA (0–5) → BRAVO (6–14: Tugs, Violet Ion Static, MEDEVAC) → CHARLIE (15–26: RWY 36/18, MAYDAY) → DELTA (27–41: Flips, 2-Ships, Bogeys) → ECHO (42+: Saturation).',
+        text: 'ALPHA (0–5: Dropships/Heavies, Dep @ 2) → BRAVO (6–14: Tugs, Violet Ion Static, MEDEVAC) → CHARLIE (15–26: RWY 36/18, MAYDAY) → DELTA (27–41: Wind Flips, 2-Ships, Bogeys) → ECHO (42+: Saturation).',
         color: THEME.ACCENT_CYAN,
       },
     ];
@@ -3292,7 +3541,9 @@ export class ApproachHudRenderer {
         canReturnToGameMenu: sim.phase !== 'TITLE',
         confirmGameMenuPending: params.confirmGameMenuPending,
         confirmExitPending: params.confirmExitPending,
-        restartLabel: `${SEMIOTIC_ICONS.REPLAY} RESTART SHIFT`,
+        restartLabel: sim.trainingMode
+          ? `${SEMIOTIC_ICONS.REPLAY} RESTART DRILL`
+          : `${SEMIOTIC_ICONS.REPLAY} RESTART SHIFT`,
         leaderboardLabel: `${SEMIOTIC_ICONS.STAR} LEADERBOARD`,
       },
       this.buttons
@@ -3311,23 +3562,23 @@ export class ApproachHudRenderer {
       leftColumnTitle: 'RADAR VECTORING & SMART HOLD',
       rightColumnTitle: 'DEPARTURES, SPEED & SYSTEM',
       leftControls: [
-        { keys: 'DRAG BLIP', action: 'Draw vector path; snap ILS, Pad α, Cradle, or Hold Fix' },
-        { keys: 'RMB / [W]', action: 'Smart Hold · Safe Wave-Off (0.35× Fuel, Blip or Strip)' },
+        { keys: 'DRAG BLIP', action: 'Vector craft; snap ILS, Pad α, Cradle, or Hold Fix' },
+        { keys: 'RMB / [W]', action: 'Smart Hold / Safe Wave-Off (0.35× fuel, Blip or Strip)' },
         { keys: 'SNAP FIX', action: 'Drop on KRATO, BOREA, or VEXIS (3-level stack, 0 CA)' },
-        { keys: 'CLICK STRIP', action: 'Ping contact on radar or toggle speed pill' },
+        { keys: 'CLICK STRIP', action: 'Ping contact on radar or cycle speed pill' },
         { keys: 'SCROLL / S / F', action: 'Step craft speed SLOW / STD / FAST' },
       ],
       rightControls: [
-        { keys: 'D', action: 'Clear Departure (watch FINAL CLEAR / +300 GAP WINDOW)' },
+        { keys: 'D', action: 'Clear Departure (FINAL CLEAR / +300 GAP WINDOW)' },
         { keys: 'P', action: 'Pause / Resume RAPCON Simulation' },
         { keys: 'H / ?', action: 'Toggle Controls Quick-Card' },
-        { keys: 'M', action: 'Mute / Unmute VHF/UHF & Ambience Bus' },
+        { keys: 'M', action: 'Mute master audio (music & SFX; ATC separate via top bar)' },
         { keys: 'ESC', action: 'Unified System & Pause Menu ([1-5] Switch)' },
       ],
       coreRules: [
-        '3 Vertically Stacked Holding Fixes (KRATO, BOREA, VEXIS): 3.5K/4.5K/5.5K ft (3/3 max), ZERO CA between levels, 0.35× fuel; drag grabs lowest fuel first.',
-        'RED = LETHAL (R-118 // HOT MOA, <3 NM CA, BINGO). VIOLET ION STATIC = NON-LETHAL (0 DMG — comms jam only; pre-locked paths fly safely through!).',
-        'Bonuses: +800 MEDEVAC EXPRESS (25s, 0 penalty), +300 GAP LAUNCH (<6s), +500 SEQ, +750 FUMES, & 20 Clean Ops restores +1 ICC Safety Seal!',
+        'Stacked Holds (KRATO/BOREA/VEXIS): 3.5K/4.5K/5.5K ft (3/3), 0 CA & 0.35× fuel; drag pulls lowest fuel first.',
+        'RED = LETHAL (R-118 MOA, <3 NM CA / <0.85 NM crash, BINGO). VIOLET ION STATIC = 0 DMG (comms jam; locked paths fly safely).',
+        'Bonuses: +800× MEDEVAC (25s, 0 penalty), +300× GAP (<6s), +500 SEQ, +750 FUMES; 20 Clean Ops restores +1 ICC Seal.',
       ],
       wikiButtonLabel: 'OPEN SCORING & FIELD MANUAL',
       wikiButtonId: APPROACH_UI_IDS.OPEN_MANUAL,

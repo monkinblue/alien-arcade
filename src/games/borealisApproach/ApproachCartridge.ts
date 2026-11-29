@@ -28,7 +28,6 @@ import {
   uninstallApproachDebugHandle,
 } from './ApproachDevDebug';
 import {
-  APPROACH_UI_IDS,
   ApproachHudRenderer,
   type ApproachHudLayout,
 } from './ApproachHudRenderer';
@@ -42,12 +41,13 @@ import {
 } from './ApproachScopeRenderer';
 import { ApproachSimulation } from './ApproachSimulation';
 import { ApproachTutorialDirector } from './ApproachTutorial';
-import type {
-  ApproachLastSubmittedRun,
-  HoldingFixId,
-  SpeedMode,
-  VectorPreviewResult,
-  VectorSnapKind,
+import {
+  APPROACH_UI_IDS,
+  type ApproachLastSubmittedRun,
+  type HoldingFixId,
+  type SpeedMode,
+  type VectorPreviewResult,
+  type VectorSnapKind,
 } from './types';
 
 const DRAG_SAMPLE_DIST_NM = 0.35;
@@ -170,6 +170,13 @@ export class BorealisApproachCartridge implements Cartridge {
 
     this.host.setModalOpen(false);
     this.host.setCrtModeLocked(false);
+    this.tutorial.onStepTransition = () => {
+      this.cancelDrag();
+      this.hoveredCraftId = null;
+      this.selectedCraftId = null;
+      this.approachAudio.clearRadioQueue(true);
+      this.approachAudio.updateConflictAlertTone(false, 99, 0.05);
+    };
     this.tutorial.stop(this.sim);
     this.sim.resetToTitle();
     this.sim.onFirstIonStorm = () => {
@@ -214,7 +221,7 @@ export class BorealisApproachCartridge implements Cartridge {
           closeManual?: () => void;
         };
         dbg.getManualState = () => ({
-          open: this.manualOpen || this.tutorial.isGraduated(),
+          open: this.manualOpen || this.tutorial.isGraduationManualOpen(),
           tab: this.manualTab,
           graduationLockoutSec: Number(this.tutorial.getGraduationLockoutSec().toFixed(2)),
         });
@@ -225,10 +232,18 @@ export class BorealisApproachCartridge implements Cartridge {
           this.osdMenuOpen = false;
           this.manifestOpen = false;
           this.controlsOpen = false;
-          this.manualOpen = true;
+          if (this.tutorial.isGraduated()) {
+            this.manualOpen = false;
+            this.tutorial.setGraduationManualOpen(true);
+          } else {
+            this.manualOpen = true;
+          }
         };
         dbg.closeManual = () => {
           this.manualOpen = false;
+          if (this.tutorial.isGraduated()) {
+            this.tutorial.setGraduationManualOpen(false);
+          }
         };
       }
     }
@@ -244,6 +259,7 @@ export class BorealisApproachCartridge implements Cartridge {
       this.listenerAbort.abort();
       this.listenerAbort = null;
     }
+    this.tutorial.onStepTransition = null;
     this.tutorial.stop(this.sim);
     this.sim.onFirstIonStorm = null;
     this.approachAudio.unmount();
@@ -388,6 +404,18 @@ export class BorealisApproachCartridge implements Cartridge {
     );
   }
 
+  private isInsideTutorialDirectiveCard(cx: number, cy: number): boolean {
+    if (!this.tutorial.isActive() || this.tutorial.isGraduated()) return false;
+    const rect = this.hudRenderer.tutorialCardRect;
+    if (!rect) return false;
+    return (
+      cx >= rect.x &&
+      cx <= rect.x + rect.width &&
+      cy >= rect.y &&
+      cy <= rect.y + rect.height
+    );
+  }
+
   private resolveSpeedTargetCraftId(): number | null {
     if (this.hoveredCraftId !== null && this.sim.getAircraftById(this.hoveredCraftId)) {
       return this.hoveredCraftId;
@@ -399,11 +427,13 @@ export class BorealisApproachCartridge implements Cartridge {
   }
 
   private resolveSmartHoldTargetCraftId(): number | null {
-    if (this.selectedCraftId !== null && this.sim.getAircraftById(this.selectedCraftId)) {
-      return this.selectedCraftId;
-    }
+    // Match resolveSpeedTargetCraftId(): check hovered craft BEFORE selected craft so hovering
+    // a new ship and pressing [W] never accidentally waves off a previously selected ship!
     if (this.hoveredCraftId !== null && this.sim.getAircraftById(this.hoveredCraftId)) {
       return this.hoveredCraftId;
+    }
+    if (this.selectedCraftId !== null && this.sim.getAircraftById(this.selectedCraftId)) {
+      return this.selectedCraftId;
     }
     return null;
   }
@@ -507,6 +537,11 @@ export class BorealisApproachCartridge implements Cartridge {
       }
     }
 
+    // 1b. Never pass right-clicks through the top Tutorial Directive Card to radar contacts underneath
+    if (this.isInsideTutorialDirectiveCard(cx, cy)) {
+      return;
+    }
+
     // 2. Radar scope blip right-click -> immediate 1-Click Smart Hold!
     const layout = this.getCurrentLayout();
     const nm = screenToNm(cx, cy, layout.scopeViewport);
@@ -548,6 +583,7 @@ export class BorealisApproachCartridge implements Cartridge {
     const prevMode = craft.speedMode;
     const nextMode = this.sim.cycleCraftSpeed(craftId, delta);
     if (nextMode && nextMode !== prevMode) {
+      this.tutorial.notifySpeedChanged(craftId);
       this.showToast(
         `${craft.callsign}: SPEED ${nextMode} (${craft.speedKt} KT)`,
         nextMode === 'FAST' ? 'amber' : nextMode === 'SLOW' ? 'cyan' : 'green',
@@ -572,6 +608,7 @@ export class BorealisApproachCartridge implements Cartridge {
     const nextMode: SpeedMode =
       craft.speedMode === 'STD' ? 'FAST' : craft.speedMode === 'FAST' ? 'SLOW' : 'STD';
     if (this.sim.setCraftSpeedMode(craftId, nextMode)) {
+      this.tutorial.notifySpeedChanged(craftId);
       this.showToast(
         `${craft.callsign}: SPEED ${nextMode} (${craft.speedKt} KT)`,
         nextMode === 'FAST' ? 'amber' : nextMode === 'SLOW' ? 'cyan' : 'green',
@@ -580,7 +617,7 @@ export class BorealisApproachCartridge implements Cartridge {
     }
   }
 
-  private triggerClearDeparture(): void {
+  private triggerClearDeparture(depId?: number): void {
     if (
       this.sim.phase !== 'ACTIVE_SHIFT' ||
       this.sim.paused ||
@@ -589,10 +626,18 @@ export class BorealisApproachCartridge implements Cartridge {
     ) {
       return;
     }
-    const launched = this.sim.clearDeparture();
+    const gate = this.tutorial.canClearDepartureNow(this.sim);
+    if (!gate.allowed) {
+      this.host.audio.playMutedAvionicsIndicatorBeep(false);
+      if (gate.coachMsg) {
+        this.showToast(gate.coachMsg, 'amber', 2.4);
+      }
+      return;
+    }
+    const launched = this.sim.clearDeparture(depId);
     if (launched) {
       this.selectedCraftId = launched.id;
-      this.tutorial.notifyDepartureCleared();
+      this.tutorial.notifyDepartureCleared(launched);
       this.showToast(
         launched.gapLaunchEligible
           ? `GAP LAUNCH (+300): ${launched.callsign} · RWY ${launched.departureRunway ?? this.sim.primaryRunway}`
@@ -653,7 +698,8 @@ export class BorealisApproachCartridge implements Cartridge {
     this.manualTab = 0;
     this.syncAirspaceBounds();
     this.tutorial.start(this.sim);
-    this.host.setCrtModeLocked(true);
+    // Unranked Training Drill leaves 1979 CRT freely toggleable!
+    this.host.setCrtModeLocked(false);
     this.showToast('RAPCON TRAINING DRILL — UNRANKED GUIDED SIMULATOR', 'cyan', 2.0);
   }
 
@@ -664,7 +710,13 @@ export class BorealisApproachCartridge implements Cartridge {
       this.confirmExitPending = true;
       this.confirmExitTimer = 3.8;
       this.host.audio.playButtonLatchLock(0.86, 0.85);
-      this.showToast('ACTIVE RAPCON SHIFT — CLICK [CONFIRM EXIT?] TO RETURN TO HUB', 'amber', 2.2);
+      this.showToast(
+        this.sim.trainingMode
+          ? 'TRAINING DRILL ACTIVE — CLICK [CONFIRM EXIT?] TO RETURN TO HUB'
+          : 'ACTIVE RAPCON SHIFT — CLICK [CONFIRM EXIT?] TO RETURN TO HUB',
+        'amber',
+        2.2
+      );
       return;
     }
     this.confirmExitPending = false;
@@ -869,6 +921,7 @@ export class BorealisApproachCartridge implements Cartridge {
 
         const cx = mapped.u * this.crtRect.width;
         const cy = mapped.v * this.crtRect.height;
+        if (this.isInsideTutorialDirectiveCard(cx, cy)) return;
         const layout = this.getCurrentLayout();
         const nm = screenToNm(cx, cy, layout.scopeViewport);
         if (!nm.inside) return;
@@ -1012,6 +1065,12 @@ export class BorealisApproachCartridge implements Cartridge {
         const btnHit = this.hudRenderer.hitTestButton(cx, cy);
         this.hoveredButtonId = btnHit;
 
+        if (!btnHit && this.isInsideTutorialDirectiveCard(cx, cy)) {
+          this.hoveredCraftId = null;
+          document.body.style.cursor = 'default';
+          return;
+        }
+
         if (
           !btnHit &&
           nm.inside &&
@@ -1021,6 +1080,15 @@ export class BorealisApproachCartridge implements Cartridge {
         ) {
           const hov = this.sim.findAircraftAtNm(nm.x, nm.y, 1.35);
           this.hoveredCraftId = hov ? hov.id : null;
+          if (hov === null && this.sim.departureQueue.length > 0) {
+            const nearDep = this.sim.departureQueue.some(
+              (d) => Math.hypot(nm.x - d.holdShortPos.x, nm.y - d.holdShortPos.y) <= 1.35
+            );
+            if (nearDep) {
+              document.body.style.cursor = 'pointer';
+              return;
+            }
+          }
         } else if (btnHit && btnHit.startsWith(APPROACH_UI_IDS.SPEED_PREFIX)) {
           const parsedId = Number(btnHit.slice(APPROACH_UI_IDS.SPEED_PREFIX.length));
           this.hoveredCraftId = Number.isFinite(parsedId) ? parsedId : null;
@@ -1079,6 +1147,12 @@ export class BorealisApproachCartridge implements Cartridge {
         this.confirmExitTimer = 0;
         this.confirmGameMenuPending = false;
         this.confirmGameMenuTimer = 0;
+        this.tutorial.clearExitLiveConfirm();
+
+        // 2b. Never click-through the top Tutorial Directive Card onto radar contacts underneath!
+        if (this.isInsideTutorialDirectiveCard(cx, cy)) {
+          return;
+        }
 
         // 3. Never pass pointer events into radar gameplay while any modal, pause, or debrief is active
         if (
@@ -1098,6 +1172,17 @@ export class BorealisApproachCartridge implements Cartridge {
 
         const hitRadiusNm = e.pointerType === 'touch' ? 1.85 : 1.45;
         const craft = this.sim.findAircraftAtNm(nm.x, nm.y, hitRadiusNm);
+
+        // 3b. Clickable blinking DEP WAIT chevron on runway hold-short pad (<= 1.35 NM)
+        if (e.button === 0 && !craft && this.sim.departureQueue.length > 0) {
+          const clickedDep = this.sim.departureQueue.find(
+            (d) => Math.hypot(nm.x - d.holdShortPos.x, nm.y - d.holdShortPos.y) <= 1.35
+          );
+          if (clickedDep) {
+            this.triggerClearDeparture(clickedDep.id);
+            return;
+          }
+        }
 
         if (e.button !== 0 || !craft) {
           this.selectedCraftId = null;
@@ -1177,6 +1262,7 @@ export class BorealisApproachCartridge implements Cartridge {
 
       if (moved || totalDisplacement >= 0.55) {
         const res = this.sim.assignVectorPath(craftId, waypoints);
+        this.tutorial.notifyVectorAssigned(this.sim, craftId, res);
         if (res.blockedByStorm) {
           this.host.audio.playMutedAvionicsIndicatorBeep(false);
           this.showToast(
@@ -1204,6 +1290,7 @@ export class BorealisApproachCartridge implements Cartridge {
         // Click / short tap simply selects & pings the contact (never accidental Go-Around!)
         this.selectedCraftId = craftId;
         this.sim.pingAircraft(craftId);
+        this.tutorial.notifyCraftShortClick(this.sim, craftId);
       }
     };
 
@@ -1396,11 +1483,16 @@ export class BorealisApproachCartridge implements Cartridge {
           return;
         }
 
-        // 8. Unified [ESC] -> Opens System & Pause Menu everywhere (never exits directly to Hub)
+        // 8. Unified [ESC] -> Closes Graduation Field Manual view cleanly first, else opens System Menu
         if (e.code === 'Escape') {
           e.preventDefault();
           this.cancelDrag();
           this.confirmExitPending = false;
+          if (this.tutorial.isGraduationManualOpen()) {
+            this.tutorial.setGraduationManualOpen(false);
+            this.host.audio.playButtonLatchLock(0.96, 0.85);
+            return;
+          }
           this.osdMenuOpen = true;
           this.host.audio.playButtonLatchLock();
           return;
@@ -1443,42 +1535,49 @@ export class BorealisApproachCartridge implements Cartridge {
           return;
         }
 
-        // 11. Training Drill Step 6 Graduation / Field Manual Modal hotkeys (with 0.8s arrival guard!)
+        // 11. Training Drill Graduation Overlay / Field Manual hotkeys (with 0.8s arrival guard!)
         if (this.tutorial.isGraduated() && !this.sim.paused) {
-          if ((e.code === 'Digit1' || e.code === 'Numpad1') && !e.repeat) {
-            e.preventDefault();
-            this.manualTab = 0;
-            this.host.audio.playSfx('ui_keyclick', { pitch: 1.06, volume: 0.7 });
-            return;
-          }
-          if ((e.code === 'Digit2' || e.code === 'Numpad2') && !e.repeat) {
-            e.preventDefault();
-            this.manualTab = 1;
-            this.host.audio.playSfx('ui_keyclick', { pitch: 1.06, volume: 0.7 });
-            return;
-          }
-          if ((e.code === 'Digit3' || e.code === 'Numpad3') && !e.repeat) {
-            e.preventDefault();
-            this.manualTab = 2;
-            this.host.audio.playSfx('ui_keyclick', { pitch: 1.06, volume: 0.7 });
-            return;
-          }
-          if (e.code === 'ArrowLeft' && !e.repeat) {
-            e.preventDefault();
-            this.manualTab = (this.manualTab + 2) % 3;
-            this.host.audio.playSfx('ui_keyclick', { pitch: 1.04, volume: 0.7 });
-            return;
-          }
-          if (e.code === 'ArrowRight' && !e.repeat) {
-            e.preventDefault();
-            this.manualTab = (this.manualTab + 1) % 3;
-            this.host.audio.playSfx('ui_keyclick', { pitch: 1.08, volume: 0.7 });
-            return;
+          if (this.tutorial.isGraduationManualOpen()) {
+            if ((e.code === 'Digit1' || e.code === 'Numpad1') && !e.repeat) {
+              e.preventDefault();
+              this.manualTab = 0;
+              this.host.audio.playSfx('ui_keyclick', { pitch: 1.06, volume: 0.7 });
+              return;
+            }
+            if ((e.code === 'Digit2' || e.code === 'Numpad2') && !e.repeat) {
+              e.preventDefault();
+              this.manualTab = 1;
+              this.host.audio.playSfx('ui_keyclick', { pitch: 1.06, volume: 0.7 });
+              return;
+            }
+            if ((e.code === 'Digit3' || e.code === 'Numpad3') && !e.repeat) {
+              e.preventDefault();
+              this.manualTab = 2;
+              this.host.audio.playSfx('ui_keyclick', { pitch: 1.06, volume: 0.7 });
+              return;
+            }
+            if (e.code === 'ArrowLeft' && !e.repeat) {
+              e.preventDefault();
+              this.manualTab = (this.manualTab + 2) % 3;
+              this.host.audio.playSfx('ui_keyclick', { pitch: 1.04, volume: 0.7 });
+              return;
+            }
+            if (e.code === 'ArrowRight' && !e.repeat) {
+              e.preventDefault();
+              this.manualTab = (this.manualTab + 1) % 3;
+              this.host.audio.playSfx('ui_keyclick', { pitch: 1.08, volume: 0.7 });
+              return;
+            }
           }
           if (this.tutorial.isGraduationLocked()) {
             return;
           }
-          if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !e.repeat) {
+          if (
+            (e.code === 'Enter' ||
+              e.code === 'NumpadEnter' ||
+              (e.code === 'Space' && !this.tutorial.isGraduationManualOpen())) &&
+            !e.repeat
+          ) {
             e.preventDefault();
             this.host.audio.playButtonLatchLock(1.04, 0.9);
             this.tutorial.markCompleted();
@@ -1506,15 +1605,15 @@ export class BorealisApproachCartridge implements Cartridge {
           return;
         }
 
-        // 13. Training Drill Step 3 & Step 5 [SPACE] / [ENTER] explicit advance
+        // 13. Training Drill self-paced briefing steps [SPACE] / [ENTER] explicit advance
         if (
           this.tutorial.isActive() &&
-          (this.tutorial.getStepIndex() === 2 || this.tutorial.getStepIndex() === 4) &&
+          this.tutorial.canAdvanceWithNext() &&
           !e.repeat &&
           (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter')
         ) {
           e.preventDefault();
-          if (this.tutorial.getStepIndex() === 4) {
+          if (this.tutorial.isNextEnteringManual()) {
             this.manualTab = 0;
           }
           this.host.audio.playButtonLatchLock(1.02, 0.85);
@@ -1596,6 +1695,10 @@ export class BorealisApproachCartridge implements Cartridge {
   }
 
   private handleHudButton(id: string): void {
+    if (id !== APPROACH_UI_IDS.TUTORIAL_SKIP) {
+      this.tutorial.clearExitLiveConfirm();
+    }
+
     // 1. Unified System Menu actions
     if (this.osdMenuOpen) {
       if (id === SYSTEM_MENU_IDS.VOL_MUTE) {
@@ -1651,7 +1754,13 @@ export class BorealisApproachCartridge implements Cartridge {
       this.osdMenuOpen = false;
       this.manifestOpen = false;
       this.controlsOpen = false;
-      this.manualOpen = true;
+      // Avoid double-manual stacking when opening Manual from Controls while Graduated!
+      if (this.tutorial.isGraduated()) {
+        this.manualOpen = false;
+        this.tutorial.setGraduationManualOpen(true);
+      } else {
+        this.manualOpen = true;
+      }
       return;
     }
     if (id === APPROACH_UI_IDS.MANUAL_CLOSE) {
@@ -1672,8 +1781,20 @@ export class BorealisApproachCartridge implements Cartridge {
       this.startTrainingDrill();
       return;
     }
+    if (id === APPROACH_UI_IDS.TUTORIAL_PREV) {
+      if (this.tutorial.previousStep(this.sim)) {
+        this.host.audio.playButtonLatchLock(0.96, 0.85);
+      }
+      return;
+    }
+    if (id === APPROACH_UI_IDS.TUTORIAL_RESET) {
+      if (this.tutorial.resetCurrentStep(this.sim)) {
+        this.host.audio.playButtonLatchLock(1.0, 0.85);
+      }
+      return;
+    }
     if (id === APPROACH_UI_IDS.TUTORIAL_NEXT) {
-      if (this.tutorial.getStepIndex() === 4) {
+      if (this.tutorial.isNextEnteringManual()) {
         this.manualTab = 0;
       }
       this.host.audio.playButtonLatchLock(1.02, 0.85);
@@ -1681,9 +1802,25 @@ export class BorealisApproachCartridge implements Cartridge {
       return;
     }
     if (id === APPROACH_UI_IDS.TUTORIAL_SKIP) {
-      this.host.audio.playButtonLatchLock(1.04, 0.9);
-      this.tutorial.markCompleted();
-      this.startShift();
+      if (this.tutorial.requestExitToLive()) {
+        this.host.audio.playButtonLatchLock(1.04, 0.9);
+        this.startShift();
+      } else {
+        this.host.audio.playButtonLatchLock(0.88, 0.85);
+      }
+      return;
+    }
+    if (id === APPROACH_UI_IDS.TUTORIAL_OPEN_MANUAL) {
+      if (this.tutorial.isGraduationLocked()) return;
+      this.host.audio.playButtonLatchLock(1.02, 0.88);
+      this.manualTab = 0;
+      this.manualOpen = false;
+      this.tutorial.setGraduationManualOpen(true);
+      return;
+    }
+    if (id === APPROACH_UI_IDS.TUTORIAL_BACK_TO_GRADUATION) {
+      this.host.audio.playButtonLatchLock(0.96, 0.85);
+      this.tutorial.setGraduationManualOpen(false);
       return;
     }
     if (id === APPROACH_UI_IDS.TUTORIAL_LAUNCH_RANKED) {
@@ -1923,8 +2060,9 @@ export class BorealisApproachCartridge implements Cartridge {
     const anyModalOpen = this.isAnyModalOverlayOpen();
     this.host.setModalOpen(anyModalOpen);
 
-    // Universal gameplay CRT mode lock: locks BOTH ON and OFF during ACTIVE_SHIFT, unlocks on TITLE or GAME_OVER!
-    const crtModeLocked = this.sim.phase === 'ACTIVE_SHIFT';
+    // Universal gameplay CRT mode lock: locks BOTH ON and OFF during live Ranked shifts,
+    // unlocks freely on TITLE, GAME_OVER, and unranked Training Drills!
+    const crtModeLocked = this.sim.phase === 'ACTIVE_SHIFT' && !this.sim.trainingMode;
     this.host.setCrtModeLocked(crtModeLocked);
 
     // Continuous RAPCON HVAC bunker ambience + escalating TCAS Conflict Alert tone

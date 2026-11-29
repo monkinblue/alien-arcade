@@ -44,13 +44,17 @@ export const APPROACH_CONSTANTS = {
   CRADLE_MAX_INTERCEPT_DEG: 62,
 
   // Holding fix capture radius, vertical altitude stacking & endurance fuel conservation
-  HOLD_SNAP_RADIUS_NM: 1.7,
+  HOLD_SNAP_RADIUS_NM: 1.85,
   HOLD_FUEL_BURN_RATE: 0.35,
   HOLD_STACK_MAX_SLOTS: 3,
   HOLD_STACK_BASE_ALT_FT: 3500,
   HOLD_STACK_STEP_ALT_FT: 1000,
-  HOLD_STACK_EXEMPT_RADIUS_NM: 2.8,
-  HOLD_ALT_CLIMB_RATE_FT_PER_SEC: 280,
+  HOLD_STACK_EXEMPT_RADIUS_NM: 5.4,
+  HOLD_EXIT_MIN_RADIUS_NM: 3.4,
+  HOLD_EXIT_MAX_RADIUS_NM: 5.8,
+  HOLD_EXIT_PEER_CLEAR_NM: 3.25,
+  HOLD_ALT_CLIMB_RATE_FT_PER_SEC: 340,
+  HOLD_ENTRY_FADE_SEC: 0.65,
 
   // Separation, Conflict Alert hysteresis & ICC Safety Seal parameters
   SEPARATION_MIN_NM: 3.0,
@@ -132,6 +136,8 @@ export type LandingZoneId =
 
 export type HoldingFixId = 'KRATO' | 'BOREA' | 'VEXIS';
 
+export type HoldingEntrySector = 'DIRECT' | 'TEARDROP' | 'PARALLEL';
+
 export type HoldAltitudeSlot = 0 | 1 | 2;
 
 export interface HoldFixStackOccupancy {
@@ -172,6 +178,74 @@ export type SpeedMode = 'SLOW' | 'STD' | 'FAST';
 export type FuelStatus = 'NOMINAL' | 'JOKER' | 'BINGO' | 'FLAMEOUT';
 
 export type MishapReason = 'COLLISION' | 'FLAMEOUT' | 'RESTRICTED_ZONE';
+
+export interface ApproachTrainingIncident {
+  reason: MishapReason;
+  pos: Vec2;
+  involvedCraftIds: number[];
+  subjectLabel: string;
+}
+
+export const APPROACH_UI_IDS = {
+  LAUNCH_SHIFT: 'approach-start',
+  TRAINING_DRILL: 'approach-training-drill',
+  TITLE_CONTROLS: 'approach-title-controls',
+  TITLE_LEADERBOARD: 'approach-title-leaderboard',
+  OPEN_MANUAL: 'approach-open-manual',
+  MANUAL_CLOSE: 'approach-manual-close',
+  MANUAL_TAB_PREFIX: 'approach-manual-tab-',
+  CLEAR_DEPARTURE: 'approach-clear-departure',
+  TUTORIAL_PREV: 'approach-tutorial-prev',
+  TUTORIAL_RESET: 'approach-tutorial-reset',
+  TUTORIAL_NEXT: 'approach-tutorial-next',
+  TUTORIAL_SKIP: 'approach-tutorial-skip',
+  TUTORIAL_LAUNCH_RANKED: 'approach-tutorial-launch-ranked',
+  TUTORIAL_OPEN_MANUAL: 'approach-tutorial-open-manual',
+  TUTORIAL_BACK_TO_GRADUATION: 'approach-tutorial-back-graduation',
+  TUTORIAL_REPLAY: 'approach-tutorial-replay',
+  TUTORIAL_BRIEFING_MENU: 'approach-tutorial-briefing-menu',
+  STRIP_PREFIX: 'approach-strip-',
+  SPEED_PREFIX: 'approach-speed-',
+} as const;
+
+export type ApproachTutorialInstrumentSpotlight = 'WIND_ATIS' | 'SEALS' | 'DEP_QUEUE';
+
+export interface ApproachTutorialOverlayState {
+  active: boolean;
+  /** 0-based index: 0..7 for active hands-on drills, 8 (= totalSteps) when graduated */
+  stepIndex: number;
+  /** 1-based drill number (1..8) for active drills; equals totalSteps when graduated */
+  stepNumber: number;
+  /** Total interactive hands-on drills (8 — Graduation is separate and NOT counted as a drill) */
+  totalSteps: number;
+  stepTag: string;
+  headline: string;
+  instruction: string;
+  subHint?: string;
+  /** Calm coaching/reset nudge displayed cleanly with the directive card */
+  coachBanner?: string | null;
+  coachTone?: 'amber' | 'cyan' | 'green';
+  /** Header navigation & safety-latch flags for active drills */
+  canGoPrev?: boolean;
+  canReset?: boolean;
+  /** True after 1st click on EXIT TO LIVE — requires 2nd click [CONFIRM LIVE?] within 3.5s */
+  confirmExitLivePending?: boolean;
+  guideArrows: Array<{ fromNm: Vec2; toNm: Vec2; color: string; label?: string }>;
+  highlightRings: Array<{ posNm: Vec2; radiusNm: number; color: string; label?: string }>;
+  highlightRestrictedZone?: boolean;
+  highlightDepartureButton?: boolean;
+  /** Targeted HUD spotlights for Flight Strips, Strip Speed Pills, and Left/Right console panels */
+  highlightStripCraftId?: number | null;
+  highlightSpeedCraftId?: number | null;
+  highlightInstrument?: ApproachTutorialInstrumentSpotlight | null;
+  showNextButton?: boolean;
+  nextButtonLabel?: string;
+  /** Separate Graduation Overlay state (stepIndex === totalSteps) */
+  graduated?: boolean;
+  graduationLockoutSec?: number;
+  /** True when user opened the 3-Tab Field Manual from inside Graduation */
+  graduationManualOpen?: boolean;
+}
 
 export type AircraftFlightState =
   | 'APPROACH'
@@ -361,10 +435,10 @@ export const AIRFIELD_GEOMETRY: AirfieldGeometry = {
     {
       id: 'KRATO',
       name: 'KRATO',
-      pos: { x: -9.8, y: 9.2 },
+      pos: { x: -9.8, y: 9.5 },
       inboundHeadingDeg: 135,
-      legLengthNm: 1.8,
-      turnRadiusNm: 0.72,
+      legLengthNm: 2.0,
+      turnRadiusNm: 0.85,
       turnDirection: 'RIGHT',
       snapRadiusNm: APPROACH_CONSTANTS.HOLD_SNAP_RADIUS_NM,
     },
@@ -373,8 +447,8 @@ export const AIRFIELD_GEOMETRY: AirfieldGeometry = {
       name: 'BOREA',
       pos: { x: 9.0, y: 7.6 },
       inboundHeadingDeg: 210,
-      legLengthNm: 1.8,
-      turnRadiusNm: 0.72,
+      legLengthNm: 2.0,
+      turnRadiusNm: 0.85,
       turnDirection: 'RIGHT',
       snapRadiusNm: APPROACH_CONSTANTS.HOLD_SNAP_RADIUS_NM,
     },
@@ -383,8 +457,8 @@ export const AIRFIELD_GEOMETRY: AirfieldGeometry = {
       name: 'VEXIS',
       pos: { x: 7.8, y: -5.8 },
       inboundHeadingDeg: 330,
-      legLengthNm: 1.8,
-      turnRadiusNm: 0.72,
+      legLengthNm: 2.0,
+      turnRadiusNm: 0.85,
       turnDirection: 'RIGHT',
       snapRadiusNm: APPROACH_CONSTANTS.HOLD_SNAP_RADIUS_NM,
     },
@@ -666,9 +740,20 @@ export interface ApproachAircraft {
   lockedTarget: LandingZoneId | null;
   assignedHoldFix: HoldingFixId | null;
   holdAltitudeSlot: HoldAltitudeSlot | null;
+  /** Protected hold-exit corridor: retains vertical separation until laterally clear of the stack */
+  exitingHoldFix: HoldingFixId | null;
+  exitingHoldSlot: HoldAltitudeSlot | null;
   holdLegPhase: HoldLegPhase;
   holdLegDistNm: number;
   holdTurnAccumDeg: number;
+  /** Exact parametric arc-length position along published holding racetrack once rail-locked (NM) */
+  holdTrackArcNm: number | null;
+  /** AIM 5-3-8 fix-first IFR entry plan (printed on scope while inbound/executing, fades on rail lock) */
+  holdEntrySector: HoldingEntrySector | null;
+  holdEntryPath: Vec2[];
+  holdEntryDistNm: number;
+  holdEntryLockArcNm: number | null;
+  holdEntryFadeTimer: number;
   goAroundTimer: number;
   inStorm: boolean;
   inConflict: boolean;
@@ -800,6 +885,8 @@ export interface VectorPreviewResult {
   snapKind: VectorSnapKind;
   lockedTarget: LandingZoneId | null;
   holdFix: HoldingFixId | null;
+  holdEntrySector?: HoldingEntrySector | null;
+  holdEntryPath?: Vec2[];
   waypoints: Vec2[];
   snapPoint: Vec2 | null;
   interceptAngleDeg: number | null;
@@ -1464,4 +1551,504 @@ export function polylineIntersectsRestrictedZone(pts: readonly Vec2[]): boolean 
     }
   }
   return false;
+}
+
+// =============================================================================
+// SHARED 1:1 PARAMETRIC HOLDING RACETRACK GEOMETRY (Simulation & Scope Renderer)
+// =============================================================================
+
+export interface HoldingRacetrackSample {
+  x: number;
+  y: number;
+  headingDeg: number;
+  phase: HoldLegPhase;
+}
+
+export interface HoldingRacetrackProjection extends HoldingRacetrackSample {
+  sNm: number;
+  distNm: number;
+}
+
+/** Total arc length (NM) of one complete right-hand racetrack lap around `fix`. */
+export function getHoldingRacetrackPerimeterNm(fix: HoldingFixDef): number {
+  return 2 * Math.PI * fix.turnRadiusNm + 2 * fix.legLengthNm;
+}
+
+/** Exact geometric center (NM) of the published right-hand racetrack oval around `fix`. */
+export function getHoldingRacetrackCenterNm(fix: HoldingFixDef): Vec2 {
+  const uIn = headingDegToUnitVec(fix.inboundHeadingDeg);
+  const uRight = headingDegToUnitVec(fix.inboundHeadingDeg + 90);
+  return {
+    x: fix.pos.x - uIn.x * (fix.legLengthNm * 0.5) + uRight.x * fix.turnRadiusNm,
+    y: fix.pos.y - uIn.y * (fix.legLengthNm * 0.5) + uRight.y * fix.turnRadiusNm,
+  };
+}
+
+/**
+ * Evaluates the exact point and clockwise tangent heading at arc-length `sNm` along the
+ * published right-hand racetrack oval:
+ *   0 .. pi*R            : Turn outbound (Arc 1 around c1, clockwise from fix.pos)
+ *   pi*R .. pi*R + L     : Straight outbound leg (offset 2*R right of fix)
+ *   pi*R+L .. 2*pi*R+L   : Turn inbound (Arc 2 around c2)
+ *   2*pi*R+L .. perim    : Straight inbound leg back to fix.pos
+ */
+export function sampleHoldingRacetrackNm(
+  fix: HoldingFixDef,
+  sNm: number
+): HoldingRacetrackSample {
+  const R = fix.turnRadiusNm;
+  const L = fix.legLengthNm;
+  const arcLen = Math.PI * R;
+  const perim = 2 * arcLen + 2 * L;
+  const s = ((sNm % perim) + perim) % perim;
+
+  const inboundHdg = normalizeHeadingDeg(fix.inboundHeadingDeg);
+  const outboundHdg = normalizeHeadingDeg(inboundHdg + 180);
+  const uIn = headingDegToUnitVec(inboundHdg);
+  const uOut = { x: -uIn.x, y: -uIn.y };
+  const uRight = headingDegToUnitVec(inboundHdg + 90);
+
+  if (s < arcLen) {
+    const theta = s / R;
+    const c1x = fix.pos.x + uRight.x * R;
+    const c1y = fix.pos.y + uRight.y * R;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    return {
+      x: c1x - uRight.x * R * cosT + uIn.x * R * sinT,
+      y: c1y - uRight.y * R * cosT + uIn.y * R * sinT,
+      headingDeg: normalizeHeadingDeg(inboundHdg + (theta * 180) / Math.PI),
+      phase: 'TURN_OUTBOUND',
+    };
+  }
+
+  if (s < arcLen + L) {
+    const d = s - arcLen;
+    return {
+      x: fix.pos.x + uRight.x * (2 * R) + uOut.x * d,
+      y: fix.pos.y + uRight.y * (2 * R) + uOut.y * d,
+      headingDeg: outboundHdg,
+      phase: 'OUTBOUND',
+    };
+  }
+
+  if (s < 2 * arcLen + L) {
+    const theta = (s - arcLen - L) / R;
+    const c2x = fix.pos.x + uOut.x * L + uRight.x * R;
+    const c2y = fix.pos.y + uOut.y * L + uRight.y * R;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    return {
+      x: c2x + uRight.x * R * cosT + uOut.x * R * sinT,
+      y: c2y + uRight.y * R * cosT + uOut.y * R * sinT,
+      headingDeg: normalizeHeadingDeg(outboundHdg + (theta * 180) / Math.PI),
+      phase: 'TURN_INBOUND',
+    };
+  }
+
+  const d = s - (2 * arcLen + L);
+  return {
+    x: fix.pos.x + uOut.x * (L - d),
+    y: fix.pos.y + uOut.y * (L - d),
+    headingDeg: inboundHdg,
+    phase: 'INBOUND',
+  };
+}
+
+/**
+ * Closed-form analytical projection of any point `pos` onto the exact published right-hand
+ * holding racetrack oval (checks both semicircular arcs and both straight legs).
+ */
+export function projectOntoHoldingRacetrackNm(
+  fix: HoldingFixDef,
+  pos: Vec2
+): HoldingRacetrackProjection {
+  const R = fix.turnRadiusNm;
+  const L = fix.legLengthNm;
+  const arcLen = Math.PI * R;
+  const inboundHdg = normalizeHeadingDeg(fix.inboundHeadingDeg);
+  const uIn = headingDegToUnitVec(inboundHdg);
+  const uOut = { x: -uIn.x, y: -uIn.y };
+  const uRight = headingDegToUnitVec(inboundHdg + 90);
+
+  // Candidate 1: Arc 1 around c1 (theta in [0, pi], from -uRight toward +uIn to +uRight)
+  const c1x = fix.pos.x + uRight.x * R;
+  const c1y = fix.pos.y + uRight.y * R;
+  const v1x = pos.x - c1x;
+  const v1y = pos.y - c1y;
+  const v1Right = v1x * uRight.x + v1y * uRight.y;
+  const v1In = v1x * uIn.x + v1y * uIn.y;
+  const th1 = v1In >= 0 ? Math.atan2(v1In, -v1Right) : v1Right <= 0 ? 0 : Math.PI;
+  const s1 = Math.max(0, Math.min(Math.PI, th1)) * R;
+
+  // Candidate 2: Straight Outbound leg from fix.pos + 2R*uRight along uOut
+  const ob0x = fix.pos.x + uRight.x * (2 * R);
+  const ob0y = fix.pos.y + uRight.y * (2 * R);
+  const tOut = Math.max(0, Math.min(L, (pos.x - ob0x) * uOut.x + (pos.y - ob0y) * uOut.y));
+  const s2 = arcLen + tOut;
+
+  // Candidate 3: Arc 2 around c2 (theta in [0, pi], from +uRight toward +uOut to -uRight)
+  const c2x = fix.pos.x + uOut.x * L + uRight.x * R;
+  const c2y = fix.pos.y + uOut.y * L + uRight.y * R;
+  const v2x = pos.x - c2x;
+  const v2y = pos.y - c2y;
+  const v2Right = v2x * uRight.x + v2y * uRight.y;
+  const v2Out = v2x * uOut.x + v2y * uOut.y;
+  const th2 = v2Out >= 0 ? Math.atan2(v2Out, v2Right) : v2Right >= 0 ? 0 : Math.PI;
+  const s3 = arcLen + L + Math.max(0, Math.min(Math.PI, th2)) * R;
+
+  // Candidate 4: Straight Inbound leg from fix.pos + L*uOut along uIn
+  const ib0x = fix.pos.x + uOut.x * L;
+  const ib0y = fix.pos.y + uOut.y * L;
+  const tIn = Math.max(0, Math.min(L, (pos.x - ib0x) * uIn.x + (pos.y - ib0y) * uIn.y));
+  const s4 = 2 * arcLen + L + tIn;
+
+  let bestS = s1;
+  let bestSample = sampleHoldingRacetrackNm(fix, s1);
+  let bestDist = Math.hypot(pos.x - bestSample.x, pos.y - bestSample.y);
+
+  for (const candS of [s2, s3, s4]) {
+    const sample = sampleHoldingRacetrackNm(fix, candS);
+    const d = Math.hypot(pos.x - sample.x, pos.y - sample.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestS = candS;
+      bestSample = sample;
+    }
+  }
+
+  return {
+    ...bestSample,
+    sNm: bestS,
+    distNm: bestDist,
+  };
+}
+
+/**
+ * Selects the smoothest clockwise tangent join point on the published racetrack oval when
+ * approaching from `fromPos`, avoiding awkward sharp cross-pattern whips on hold capture.
+ */
+export function getHoldingRacetrackEntryPointNm(
+  fix: HoldingFixDef,
+  fromPos: Vec2
+): HoldingRacetrackSample & { sNm: number } {
+  const perim = getHoldingRacetrackPerimeterNm(fix);
+  const steps = 24;
+  let bestS = 0;
+  let bestSample = sampleHoldingRacetrackNm(fix, 0);
+  let bestScore = Infinity;
+
+  for (let i = 0; i < steps; i++) {
+    const s = (i / steps) * perim;
+    const pt = sampleHoldingRacetrackNm(fix, s);
+    const dx = pt.x - fromPos.x;
+    const dy = pt.y - fromPos.y;
+    const dist = Math.hypot(dx, dy);
+    let alignPenalty = 0;
+    if (dist > 0.25) {
+      const approachHdg = (Math.atan2(dx, dy) * 180) / Math.PI;
+      const diff = Math.abs(shortestHeadingDiffDeg(approachHdg, pt.headingDeg));
+      // Mild alignment preference (0..2.2 NM eq.) favors smooth clockwise tangent joins
+      alignPenalty = (diff / 180) * 2.2;
+    }
+    const score = dist + alignPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestS = s;
+      bestSample = pt;
+    }
+  }
+
+  return { ...bestSample, sNm: bestS };
+}
+
+// =============================================================================
+// TRUE IFR FIX-FIRST HOLDING PATTERN ENTRIES (FAA AIM 5-3-8, STANDARD RIGHT-HAND)
+// =============================================================================
+
+export interface HoldingEntryPlan {
+  sector: HoldingEntrySector;
+  /** Smooth sampled NM polyline starting at `fix.pos` and joining the oval tangentially at `lockArcNm` */
+  path: Vec2[];
+  /** Total path length (NM) from `fix.pos` to Stage 2 rail lock */
+  totalLengthNm: number;
+  /** Exact arc-length coordinate on `sampleHoldingRacetrackNm(fix, s)` where Stage 2 rail lock engages */
+  lockArcNm: number;
+}
+
+/**
+ * Classifies the standard FAA AIM 5-3-8 right-hand holding entry sector from the aircraft's
+ * arrival magnetic track heading into `fix.pos`:
+ * - TEARDROP (70° sector):  deltaFromOutbound in [-70°, 0°)
+ * - PARALLEL (110° sector): deltaFromOutbound in [0°, +110°)
+ * - DIRECT   (180° sector): deltaFromOutbound in [+110°, +180°] U (-180°, -70°)
+ */
+export function classifyHoldingEntrySector(
+  fix: HoldingFixDef,
+  arrivalHeadingDeg: number
+): HoldingEntrySector {
+  const outboundHdg = normalizeHeadingDeg(fix.inboundHeadingDeg + 180);
+  const deltaOut = shortestHeadingDiffDeg(outboundHdg, normalizeHeadingDeg(arrivalHeadingDeg));
+  if (deltaOut >= -70 && deltaOut < 0) return 'TEARDROP';
+  if (deltaOut >= 0 && deltaOut < 110) return 'PARALLEL';
+  return 'DIRECT';
+}
+
+/**
+ * Computes the exact, airspace-compact AIM 5-3-8 IFR fix-first entry trajectory (`DIRECT`,
+ * `TEARDROP`, or `PARALLEL`) starting at `fix.pos` and joining the published right-hand
+ * racetrack oval tangentially at `lockArcNm`.
+ *
+ * Shared 1:1 by `ApproachSimulation` (Stage 1 autopilot) and `ApproachScopeRenderer`
+ * (live drag preview + active entry track printing).
+ */
+export function computeHoldingEntryPlan(
+  fix: HoldingFixDef,
+  arrivalHeadingDeg: number
+): HoldingEntryPlan {
+  const R = fix.turnRadiusNm;
+  const L = fix.legLengthNm;
+  const arcLen = Math.PI * R;
+  const inboundHdg = normalizeHeadingDeg(fix.inboundHeadingDeg);
+  const outboundHdg = normalizeHeadingDeg(inboundHdg + 180);
+  const uIn = headingDegToUnitVec(inboundHdg);
+  const uOut = { x: -uIn.x, y: -uIn.y };
+  const uRight = headingDegToUnitVec(inboundHdg + 90);
+
+  const sector = classifyHoldingEntrySector(fix, arrivalHeadingDeg);
+  const deltaOutDeg = shortestHeadingDiffDeg(outboundHdg, normalizeHeadingDeg(arrivalHeadingDeg));
+  const alphaRad = (deltaOutDeg * Math.PI) / 180;
+
+  // Local frame (r = right/holding side, o = outbound direction):
+  // world(r, o) = fix.pos + r * uRight + o * uOut
+  const toWorld = (r: number, o: number): Vec2 => ({
+    x: fix.pos.x + uRight.x * r + uOut.x * o,
+    y: fix.pos.y + uRight.y * r + uOut.y * o,
+  });
+
+  const localPts: Array<[number, number]> = [[0, 0]];
+  const pushLocal = (r: number, o: number): void => {
+    const prev = localPts[localPts.length - 1];
+    if (Math.hypot(r - prev[0], o - prev[1]) > 0.015) {
+      localPts.push([r, o]);
+    }
+  };
+  const pushCubic = (
+    p0: [number, number],
+    p1: [number, number],
+    p2: [number, number],
+    p3: [number, number],
+    steps: number
+  ): void => {
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      const r =
+        u * u * u * p0[0] +
+        3 * u * u * t * p1[0] +
+        3 * u * t * t * p2[0] +
+        t * t * t * p3[0];
+      const o =
+        u * u * u * p0[1] +
+        3 * u * u * t * p1[1] +
+        3 * u * t * t * p2[1] +
+        t * t * t * p3[1];
+      pushLocal(r, o);
+    }
+  };
+
+  // Arrival unit vector in local (r, o) frame
+  const vr = -Math.sin(alphaRad);
+  const vo = Math.cos(alphaRad);
+
+  let lockArcNm = arcLen;
+
+  if (sector === 'TEARDROP') {
+    // 1. Smoothly turn from arrivalHeading onto 30° inside the holding side: vTd = (+0.5, +0.866025)
+    // Closed-form exact right-hand circular turn (radius rTd = 0.58 NM) tangent to BOTH the 30° line
+    // AND the published inbound course (r = 0, heading -o), staying 100% inside the holding oval!
+    const rTd = Math.min(0.62, R * 0.72);
+    const tdRight = rTd * (1 + Math.cos(Math.PI / 6)); // rTd * 1.866025
+    const tdDist = tdRight / Math.sin(Math.PI / 6); // 2 * tdRight (~2.16–2.29 NM)
+    const tdOut = tdDist * Math.cos(Math.PI / 6);
+    const vTdR = 0.5;
+    const vTdO = Math.cos(Math.PI / 6);
+    const handle = Math.min(0.75, tdDist * 0.34);
+
+    pushCubic(
+      [0, 0],
+      [vr * handle, vo * handle],
+      [tdRight - vTdR * handle, tdOut - vTdO * handle],
+      [tdRight, tdOut],
+      14
+    );
+
+    // 2. Exact 210° right-hand circular arc around C_td = (rTd, tdOut + rTd * 0.5) back onto r = 0
+    const cR = rTd;
+    const cO = tdOut + rTd * 0.5;
+    const startTheta = -Math.PI / 6; // heading = 30° inside holding side
+    const sweepRad = (210 * Math.PI) / 180;
+    const arcSteps = 22;
+    for (let i = 1; i <= arcSteps; i++) {
+      const th = startTheta + (i / arcSteps) * sweepRad;
+      pushLocal(cR + rTd * Math.cos(th), cO + rTd * Math.sin(th));
+    }
+
+    // 3. Join published straight inbound leg at r = 0, o = L (heading -o)
+    const joinOut = Math.min(L, cO);
+    if (cO > L + 0.03) {
+      pushLocal(0, L);
+    }
+    lockArcNm = 2 * arcLen + L + Math.max(0, L - joinOut);
+  } else if (sector === 'PARALLEL') {
+    // 1. Cross fix & turn LEFT onto outbound heading on non-holding side (compact offset -0.55 NM)
+    const parOffset = 0.55;
+    const parStartOut = 0.95;
+    const parEndOut = Math.max(1.55, L * 0.88);
+    const h0 = 0.48;
+    pushCubic(
+      [0, 0],
+      [vr * h0, vo * h0],
+      [-parOffset, parStartOut - h0],
+      [-parOffset, parStartOut],
+      10
+    );
+    // Straight parallel outbound segment on non-holding side
+    for (let i = 1; i <= 5; i++) {
+      pushLocal(-parOffset, parStartOut + ((parEndOut - parStartOut) * i) / 5);
+    }
+
+    // 2. Exact 225° LEFT-hand reversing turn across extended inbound leg onto the holding side
+    const rPar = Math.min(0.68, R * 0.78);
+    const cR = -parOffset + rPar;
+    const cO = parEndOut;
+    const arcSteps = 22;
+    const sweepRad = (225 * Math.PI) / 180;
+    for (let i = 1; i <= arcSteps; i++) {
+      const phi = (i / arcSteps) * sweepRad;
+      // Left turn from (-1, 0) [angle pi] clockwise in (r, o) -> (-cos phi, +sin phi)
+      // At phi=0: (-parOffset, parEndOut), tangent (0, +1)
+      // At phi=pi/2: (cR, parEndOut + rPar), tangent (+1, 0) [onto holding side]
+      // At phi=pi: (cR + rPar, parEndOut), tangent (0, -1) [inbound on holding side]
+      // At phi=5pi/4: (cR + rPar*0.707, parEndOut - rPar*0.707), tangent (-0.707, -0.707) [45° intercept]
+      pushLocal(cR - rPar * Math.cos(phi), cO + rPar * Math.sin(phi));
+    }
+
+    // 3. Smooth 45° intercept onto published straight inbound leg (r = 0, heading -o)
+    const endTurnR = cR - rPar * Math.cos(sweepRad);
+    const endTurnO = cO + rPar * Math.sin(sweepRad);
+    const interceptDirR = -Math.SQRT1_2;
+    const interceptDirO = -Math.SQRT1_2;
+    const joinOut = Math.max(0.35, Math.min(L * 0.65, endTurnO - Math.max(0.55, endTurnR * 1.15)));
+    const hJoin = Math.max(0.35, Math.hypot(endTurnR, endTurnO - joinOut) * 0.42);
+    pushCubic(
+      [endTurnR, endTurnO],
+      [endTurnR + interceptDirR * hJoin, endTurnO + interceptDirO * hJoin],
+      [0, joinOut + hJoin],
+      [0, joinOut],
+      10
+    );
+    lockArcNm = 2 * arcLen + L + Math.max(0, L - joinOut);
+  } else {
+    // DIRECT (180° sector): cross fix & turn RIGHT directly onto the outbound turn/leg!
+    const inboundErr = Math.abs(shortestHeadingDiffDeg(inboundHdg, normalizeHeadingDeg(arrivalHeadingDeg)));
+    if (inboundErr <= 14) {
+      // Already aligned with inbound course -> ride published Arc 1 directly to outbound leg!
+      const arcSteps = 18;
+      for (let i = 1; i <= arcSteps; i++) {
+        const th = (i / arcSteps) * Math.PI;
+        pushLocal(R - R * Math.cos(th), -R * Math.sin(th));
+      }
+      lockArcNm = arcLen;
+    } else {
+      // Exact right-hand circular turn from (0, 0) at arrivalHeading onto outboundHdg (0, +1)
+      const rDir = Math.min(0.76, R * 0.9);
+      const cwDeg = normalizeHeadingDeg(-deltaOutDeg); // clockwise degrees from arrivalHdg to outboundHdg
+      const cwRad = (cwDeg * Math.PI) / 180;
+      const cR = -rDir * Math.cos(alphaRad);
+      const cO = -rDir * Math.sin(alphaRad);
+      const turnSteps = Math.max(10, Math.round((cwDeg / 180) * 18));
+      for (let i = 1; i <= turnSteps; i++) {
+        const th = alphaRad + (i / turnSteps) * cwRad;
+        pushLocal(cR + rDir * Math.cos(th), cO + rDir * Math.sin(th));
+      }
+      const endPt = localPts[localPts.length - 1];
+      const joinOut = Math.min(L, Math.max(0.4, endPt[1] + 0.95));
+      const hBlend = Math.max(0.32, Math.hypot(2 * R - endPt[0], joinOut - endPt[1]) * 0.42);
+      pushCubic(
+        endPt,
+        [endPt[0], endPt[1] + hBlend],
+        [2 * R, joinOut - hBlend],
+        [2 * R, joinOut],
+        10
+      );
+      lockArcNm = arcLen + joinOut;
+    }
+  }
+
+  const path = localPts.map(([r, o]) => toWorld(r, o));
+  let totalLengthNm = 0;
+  for (let i = 1; i < path.length; i++) {
+    totalLengthNm += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+  }
+
+  return {
+    sector,
+    path,
+    totalLengthNm,
+    lockArcNm,
+  };
+}
+
+/**
+ * Samples position and magnetic heading along a polyline at cumulative arc-length `distNm`.
+ */
+export function samplePolylineAtArcNm(
+  pts: readonly Vec2[],
+  distNmTarget: number
+): { x: number; y: number; headingDeg: number; totalLengthNm: number; finished: boolean } {
+  if (pts.length === 0) {
+    return { x: 0, y: 0, headingDeg: 0, totalLengthNm: 0, finished: true };
+  }
+  if (pts.length === 1) {
+    return { x: pts[0].x, y: pts[0].y, headingDeg: 0, totalLengthNm: 0, finished: true };
+  }
+
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  }
+  if (total <= 1e-6) {
+    return { x: pts[0].x, y: pts[0].y, headingDeg: 0, totalLengthNm: 0, finished: true };
+  }
+
+  const clamped = Math.max(0, Math.min(total, distNmTarget));
+  let accum = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const seg = Math.hypot(b.x - a.x, b.y - a.y);
+    if (seg <= 1e-6) continue;
+    if (accum + seg >= clamped || i === pts.length - 1) {
+      const frac = Math.max(0, Math.min(1, (clamped - accum) / seg));
+      return {
+        x: a.x + (b.x - a.x) * frac,
+        y: a.y + (b.y - a.y) * frac,
+        headingDeg: vecToHeadingDeg(b.x - a.x, b.y - a.y),
+        totalLengthNm: total,
+        finished: distNmTarget >= total - 1e-4,
+      };
+    }
+    accum += seg;
+  }
+
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2];
+  return {
+    x: last.x,
+    y: last.y,
+    headingDeg: vecToHeadingDeg(last.x - prev.x, last.y - prev.y),
+    totalLengthNm: total,
+    finished: true,
+  };
 }

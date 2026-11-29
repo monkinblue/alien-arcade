@@ -9,7 +9,6 @@ import type {
 import type {
   ApproachHudLayout,
   ApproachHudRenderer,
-  ApproachTutorialOverlayState,
 } from './ApproachHudRenderer';
 import { nmToScreen } from './ApproachScopeRenderer';
 import { ApproachSimulation } from './ApproachSimulation';
@@ -25,9 +24,12 @@ import {
   type ApproachAudioCallbacks,
   type ApproachDebugHandle,
   type ApproachDebugSnapshot,
+  type ApproachTutorialOverlayState,
+  type HoldingEntrySector,
   type HoldingFixId,
   type MishapReason,
   type SpeedMode,
+  type VectorPreviewResult,
 } from './types';
 
 export interface ApproachSpawnSafetyReport {
@@ -60,11 +62,26 @@ export interface ApproachCraftTurnRadiusInfo {
 export interface ApproachRuntimeDebugHandle extends Omit<ApproachDebugHandle, 'getAudioDebug'> {
   startTutorial: () => void;
   advanceTutorialStep: () => void;
+  prevTutorialStep: () => boolean;
+  resetTutorialStep: () => boolean;
   jumpTutorialStep: (stepIdx: number) => void;
+  setTutorialStep: (stepIdx: number) => void;
   getTutorialState: () => ApproachTutorialOverlayState | null;
   getRestrictedZone: () => typeof AIRFIELD_GEOMETRY.restrictedZone;
   testSpawnSafety: (trials?: number) => ApproachSpawnSafetyReport;
   getCraftTurnRadius: (id: number) => ApproachCraftTurnRadiusInfo | null;
+  previewPath: (id: number, pts: Vec2[]) => VectorPreviewResult;
+  getHoldEntryState: (id: number) => {
+    id: number;
+    callsign: string;
+    state: string;
+    assignedHoldFix: HoldingFixId | null;
+    holdEntrySector: HoldingEntrySector | null;
+    holdEntryPathPts: number;
+    holdEntryDistNm: number;
+    holdTrackArcNm: number | null;
+    holdEntryFadeTimer: number;
+  } | null;
   queueRadioClip: (id: ApproachRadioClipId, opts?: RadioQueueOptions) => boolean;
   getMusicDebug: () => MusicDebugState;
   isAtcMuted: () => boolean;
@@ -580,11 +597,11 @@ export function installApproachDebugHandle(deps: ApproachDebugInstallDeps): void
     },
     clearDeparture: (depId?: number) => {
       markSessionTainted(sim);
-      const id = clearDeparture(sim, depId);
-      if (id !== null) {
-        tutorial.notifyDepartureCleared();
+      const craft = sim.clearDeparture(depId);
+      if (craft) {
+        tutorial.notifyDepartureCleared(craft);
       }
-      return id;
+      return craft ? craft.id : null;
     },
     getDepartureStatus: (rwyId?: ActiveRunwayId) =>
       sim.getDepartureRunwayStatus(rwyId ?? sim.primaryRunway),
@@ -613,7 +630,19 @@ export function installApproachDebugHandle(deps: ApproachDebugInstallDeps): void
       markSessionTainted(sim);
       tutorial.advanceStep(sim);
     },
+    prevTutorialStep: () => {
+      markSessionTainted(sim);
+      return tutorial.previousStep(sim);
+    },
+    resetTutorialStep: () => {
+      markSessionTainted(sim);
+      return tutorial.resetCurrentStep(sim);
+    },
     jumpTutorialStep: (stepIdx: number) => {
+      markSessionTainted(sim);
+      tutorial.jumpToStep(sim, stepIdx);
+    },
+    setTutorialStep: (stepIdx: number) => {
       markSessionTainted(sim);
       tutorial.jumpToStep(sim, stepIdx);
     },
@@ -625,6 +654,22 @@ export function installApproachDebugHandle(deps: ApproachDebugInstallDeps): void
     }),
     testSpawnSafety: (trials?: number) => testSpawnSafety(sim, trials),
     getCraftTurnRadius: (id: number) => getCraftTurnRadius(sim, id),
+    previewPath: (id: number, pts: Vec2[]) => sim.previewAndSnapPath(id, pts),
+    getHoldEntryState: (id: number) => {
+      const c = sim.getAircraftById(id);
+      if (!c) return null;
+      return {
+        id: c.id,
+        callsign: c.callsign,
+        state: c.state,
+        assignedHoldFix: c.assignedHoldFix,
+        holdEntrySector: c.holdEntrySector,
+        holdEntryPathPts: c.holdEntryPath.length,
+        holdEntryDistNm: Number(c.holdEntryDistNm.toFixed(2)),
+        holdTrackArcNm: c.holdTrackArcNm === null ? null : Number(c.holdTrackArcNm.toFixed(2)),
+        holdEntryFadeTimer: Number(c.holdEntryFadeTimer.toFixed(2)),
+      };
+    },
     queueRadioClip: (id: ApproachRadioClipId, opts?: RadioQueueOptions) =>
       audio.queueRadio(id, opts),
     getMusicDebug: () => host.music.getDebugState(),
