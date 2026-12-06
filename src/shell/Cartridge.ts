@@ -3,7 +3,7 @@ import type { MusicManager } from '../audio/MusicManager';
 import type { WebGLCRT } from '../render/WebGLCRT';
 import type { SafeAreaInsets, ViewportRect } from '../types';
 
-export type CartridgeProgramId = 'lander' | 'perimeter' | 'flak' | 'trench' | 'approach';
+export type CartridgeProgramId = 'lander' | 'perimeter' | 'flak' | 'trench' | 'approach' | 'bitcoin';
 
 export type PhosphorTheme = 'GREEN' | 'AMBER' | 'CYAN';
 

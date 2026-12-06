@@ -172,10 +172,14 @@ export function drawTopChromeBar(
         : '1979:OFF'
       : compact
         ? crtOn
-          ? '1979 1.5X'
+          ? opts.isRanked !== false
+            ? '1979 1.5X'
+            : '1979: ON'
           : '1979: OFF'
         : crtOn
-          ? '1979 CRT: ON [1.5X]'
+          ? opts.isRanked !== false
+            ? '1979 CRT: ON [1.5X]'
+            : '1979 CRT: ON'
           : '1979 CRT: OFF';
 
   const controlsBaseLabel = opts.controlsLabel ?? '[H] CONTROLS';

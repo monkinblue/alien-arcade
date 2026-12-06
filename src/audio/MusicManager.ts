@@ -51,6 +51,7 @@ export const PROGRAM_MUSIC_TRACK: Readonly<Record<CartridgeProgramId, MusicTrack
   lander: 'lander-and-orbital-defense',
   flak: 'lander-and-orbital-defense',
   perimeter: 'perimeter',
+  bitcoin: 'approach-and-trench',
 };
 
 const TRACK_FILENAMES: Readonly<Record<MusicTrackId, string>> = {

@@ -22,7 +22,9 @@ export interface HubProgramLeaderState {
   latencyMs: number | null;
 }
 
-const COLLECTION_BY_PROGRAM: Record<CartridgeProgramId, string> = {
+type RankedProgramId = Exclude<CartridgeProgramId, 'bitcoin'>;
+
+const COLLECTION_BY_PROGRAM: Record<RankedProgramId, string> = {
   lander: 'scores',
   perimeter: 'perimeter_scores',
   flak: 'flak_scores',
@@ -35,6 +37,7 @@ const COLLECTION_BY_PROGRAM: Record<CartridgeProgramId, string> = {
  * Reuses the shared Firestore db and maintains 5 lightweight `limit(5)` onSnapshot
  * subscriptions across `scores`, `perimeter_scores`, `flak_scores`, `trench_scores`,
  * and `approach_scores` to power both `#01` program badges and the CLI unified `SCORES` board.
+ * Slot 06 (`bitcoin`) is a live unranked telemetry module and does not query Firestore.
  */
 export class HubLeadersService {
   private unsubscribers: Unsubscribe[] = [];
@@ -44,6 +47,7 @@ export class HubLeadersService {
     flak: { status: 'LOADING', leader: null, topScores: [], latencyMs: null },
     trench: { status: 'LOADING', leader: null, topScores: [], latencyMs: null },
     approach: { status: 'LOADING', leader: null, topScores: [], latencyMs: null },
+    bitcoin: { status: 'LIVE', leader: null, topScores: [], latencyMs: null },
   };
 
   constructor() {
@@ -53,14 +57,14 @@ export class HubLeadersService {
   private initSubscriptions(): void {
     const db = getSharedFirestore();
     if (!db) {
-      (Object.keys(COLLECTION_BY_PROGRAM) as CartridgeProgramId[]).forEach((pid) => {
+      (Object.keys(COLLECTION_BY_PROGRAM) as RankedProgramId[]).forEach((pid) => {
         this.state[pid] = { status: 'OFFLINE', leader: null, topScores: [], latencyMs: null };
       });
       return;
     }
 
     const startTime = performance.now();
-    (Object.keys(COLLECTION_BY_PROGRAM) as CartridgeProgramId[]).forEach((programId) => {
+    (Object.keys(COLLECTION_BY_PROGRAM) as RankedProgramId[]).forEach((programId) => {
       const colName = COLLECTION_BY_PROGRAM[programId];
       try {
         const q = query(collection(db, colName), orderBy('score', 'desc'), limit(5));
@@ -122,7 +126,7 @@ export class HubLeadersService {
   }
 
   public getUplinkSummary(): { liveCount: number; totalCount: number; avgPingMs: number | null } {
-    const ids = Object.keys(COLLECTION_BY_PROGRAM) as CartridgeProgramId[];
+    const ids = Object.keys(COLLECTION_BY_PROGRAM) as RankedProgramId[];
     let liveCount = 0;
     let pingSum = 0;
     let pingCount = 0;
@@ -144,6 +148,9 @@ export class HubLeadersService {
   }
 
   public formatBadgeText(programId: CartridgeProgramId): string {
+    if (programId === 'bitcoin') {
+      return '[● LIVE MARKET FEED // 21M]';
+    }
     const s = this.state[programId];
     if (s.status === 'LOADING') {
       return '[AWAITING UPLINK...]';

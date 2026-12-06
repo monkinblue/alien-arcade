@@ -10,6 +10,7 @@ export type BootSequenceMode =
   | 'FLAK_LAUNCH'
   | 'TRENCH_LAUNCH'
   | 'APPROACH_LAUNCH'
+  | 'BITCOIN_LAUNCH'
   | 'RELAY_SNAP';
 
 export const RELAY_SNAP_DURATION_SEC = 0.45;
@@ -954,6 +955,7 @@ export class BootLogoRenderer {
   private flakEmblem!: DualChannelEmblem;
   private trenchEmblem!: DualChannelEmblem;
   private approachEmblem!: DualChannelEmblem;
+  private bitcoinEmblem!: DualChannelEmblem;
 
   constructor() {
     this.handshakeEmblem = this.buildHandshakeEmblem();
@@ -962,6 +964,7 @@ export class BootLogoRenderer {
     this.flakEmblem = this.buildFlakEmblem();
     this.trenchEmblem = this.buildTrenchEmblem();
     this.approachEmblem = this.buildApproachEmblem();
+    this.bitcoinEmblem = this.buildBitcoinEmblem();
   }
 
   private measurePath(pts: Array<[number, number]>): MeasuredPath {
@@ -1668,6 +1671,184 @@ export class BootLogoRenderer {
     return this.finalizeEmblem(chA, chB);
   }
 
+  /**
+   * 7) Program 06 Launch Emblem: "BITCOIN ORACLE // SECTOR 21M // MONETARY TELEMETRY"
+   * Features Chamfered Orbital Bitcoin Coin Seal + Log-Regression Cycle Corridor + Linked Merkle Block Array!
+   */
+  private buildBitcoinEmblem(): DualChannelEmblem {
+    const chA: MeasuredPath[] = [];
+    const chB: MeasuredPath[] = [];
+
+    // Outer Stepped Nostromo Monetary Telemetry Frame
+    chA.push(
+      this.measurePath([
+        [-452, -108],
+        [-180, -108],
+        [-114, -198],
+        [386, -198],
+        [386, 12],
+        [452, 12],
+        [452, 138],
+        [-452, 138],
+        [-452, -108],
+      ])
+    );
+
+    // Dorsal Orbital Ledger & Regression Schematic Bay
+    chA.push(
+      this.measurePath([
+        [-162, -108],
+        [-106, -186],
+        [374, -186],
+        [374, -108],
+        [-162, -108],
+      ])
+    );
+
+    // 1. Left Dorsal: Geometric Bitcoin Orbital Monetary Seal (center: -48, -147)
+    const bcx = -48;
+    const bcy = -147;
+    for (const rad of [21, 29]) {
+      const octPts: Array<[number, number]> = [];
+      const sides = 8;
+      for (let i = 0; i <= sides; i++) {
+        const a = Math.PI / 8 + (i / sides) * Math.PI * 2;
+        octPts.push([bcx + Math.cos(a) * rad, bcy + Math.sin(a) * rad]);
+      }
+      chA.push(this.measurePath(octPts));
+    }
+    // Cardinal orbital calibration ticks
+    chA.push(this.measurePath([[bcx - 35, bcy], [bcx - 29, bcy]]));
+    chA.push(this.measurePath([[bcx + 29, bcy], [bcx + 35, bcy]]));
+    chA.push(this.measurePath([[bcx, bcy - 34], [bcx, bcy - 29]]));
+    chA.push(this.measurePath([[bcx, bcy + 29], [bcx, bcy + 34]]));
+    // Vertical twin currency pillars cutting top & bottom of 'B'
+    chA.push(this.measurePath([[bcx - 4, bcy - 18], [bcx - 4, bcy - 13]]));
+    chA.push(this.measurePath([[bcx + 3, bcy - 18], [bcx + 3, bcy - 13]]));
+    chA.push(this.measurePath([[bcx - 4, bcy + 13], [bcx - 4, bcy + 18]]));
+    chA.push(this.measurePath([[bcx + 3, bcy + 13], [bcx + 3, bcy + 18]]));
+    // Centered CAD 'B' monogram inside orbital coin seal
+    chA.push(
+      this.measurePath([
+        [bcx - 8, bcy - 13],
+        [bcx + 5, bcy - 13],
+        [bcx + 9, bcy - 9],
+        [bcx + 9, bcy - 3],
+        [bcx + 5, bcy],
+        [bcx + 10, bcy + 3],
+        [bcx + 10, bcy + 9],
+        [bcx + 6, bcy + 13],
+        [bcx - 8, bcy + 13],
+        [bcx - 8, bcy - 13],
+      ])
+    );
+    chA.push(this.measurePath([[bcx - 8, bcy], [bcx + 5, bcy]]));
+
+    // 2. Center Dorsal: Logarithmic Regression Corridor & 4-Year Cycle Wave (x: -4..198)
+    chA.push(this.measurePath([[-4, -176], [-4, -118], [198, -118]]));
+    // 3 sweeping log-regression bands (floor, fair value, ceiling)
+    const logSteps = 12;
+    for (const band of [
+      { yStart: -121, yEnd: -146 },
+      { yStart: -130, yEnd: -160 },
+      { yStart: -140, yEnd: -174 },
+    ]) {
+      const bandPts: Array<[number, number]> = [];
+      for (let i = 0; i <= logSteps; i++) {
+        const u = i / logSteps;
+        const curved = Math.log(1 + 7 * u) / Math.log(8);
+        bandPts.push([-2 + u * 198, band.yStart + (band.yEnd - band.yStart) * curved]);
+      }
+      chA.push(this.measurePath(bandPts));
+    }
+    // Sharp cycle price trajectory weaving across regression bands + live peak reticle
+    chA.push(
+      this.measurePath([
+        [2, -124],
+        [28, -148],
+        [52, -133],
+        [84, -162],
+        [114, -141],
+        [148, -169],
+        [170, -154],
+        [188, -166],
+      ])
+    );
+    chA.push(
+      this.measurePath([
+        [188, -173],
+        [195, -166],
+        [188, -159],
+        [181, -166],
+        [188, -173],
+      ])
+    );
+
+    // 3. Right Dorsal: Linked Merkle Block Chain Telemetry Array (x: 207..362)
+    chA.push(this.measurePath([[208, -186], [208, -108]]));
+    // Block N-2
+    chA.push(this.measurePath([[220, -162], [254, -162], [254, -132], [220, -132], [220, -162]]));
+    chA.push(this.measurePath([[220, -152], [254, -152]]));
+    // Hash Bus N-2 -> N-1
+    chA.push(this.measurePath([[254, -147], [270, -147]]));
+    // Block N-1
+    chA.push(this.measurePath([[270, -162], [304, -162], [304, -132], [270, -132], [270, -162]]));
+    chA.push(this.measurePath([[270, -152], [304, -152]]));
+    chA.push(this.measurePath([[270, -152], [304, -132]]));
+    // Hash Bus N-1 -> TIP
+    chA.push(this.measurePath([[304, -147], [320, -147]]));
+    // Active Tip Block (chamfered with internal hash diamond)
+    chA.push(
+      this.measurePath([
+        [325, -168],
+        [353, -168],
+        [358, -163],
+        [358, -131],
+        [353, -126],
+        [325, -126],
+        [320, -131],
+        [320, -163],
+        [325, -168],
+      ])
+    );
+    chA.push(
+      this.measurePath([
+        [339, -159],
+        [350, -147],
+        [339, -135],
+        [328, -147],
+        [339, -159],
+      ])
+    );
+
+    // Tier-1 Inner Structural Rail + "BITCOIN ORACLE"
+    chA.push(
+      this.measurePath([
+        [-440, -96],
+        [374, -96],
+        [374, 6],
+        [-440, 6],
+        [-440, -96],
+      ])
+    );
+    this.appendTextContours(chA, 'BITCOIN ORACLE', -424, 358, -82, 74, 0.17);
+
+    // Channel B: Tier-2 Structural Wall + "SECTOR 21M // MONETARY TELEMETRY"
+    chB.push(this.measurePath([[386, 12], [-452, 12]]));
+    chB.push(
+      this.measurePath([
+        [-440, 24],
+        [440, 24],
+        [440, 126],
+        [-440, 126],
+        [-440, 24],
+      ])
+    );
+    this.appendTextContours(chB, 'SECTOR 21M // MONETARY TELEMETRY', -424, 424, 47, 56, 0.14);
+
+    return this.finalizeEmblem(chA, chB);
+  }
+
   public render(ctx: CanvasRenderingContext2D, params: BootLogoRenderParams): void {
     const mode = params.sequenceMode ?? 'HARDWARE_HANDSHAKE';
     const { width: w, height: h, bootPoweredOn, bootElapsedSec } = params;
@@ -1682,7 +1863,8 @@ export class BootLogoRenderer {
       mode === 'PERIMETER_LAUNCH' ||
       mode === 'FLAK_LAUNCH' ||
       mode === 'TRENCH_LAUNCH' ||
-      mode === 'APPROACH_LAUNCH'
+      mode === 'APPROACH_LAUNCH' ||
+      mode === 'BITCOIN_LAUNCH'
     ) {
       this.renderCartridgeLaunchSequence(ctx, w, h, params, mode);
       return;
@@ -1773,22 +1955,31 @@ export class BootLogoRenderer {
     w: number,
     h: number,
     params: BootLogoRenderParams,
-    mode: 'LANDER_LAUNCH' | 'PERIMETER_LAUNCH' | 'FLAK_LAUNCH' | 'TRENCH_LAUNCH' | 'APPROACH_LAUNCH'
+    mode:
+      | 'LANDER_LAUNCH'
+      | 'PERIMETER_LAUNCH'
+      | 'FLAK_LAUNCH'
+      | 'TRENCH_LAUNCH'
+      | 'APPROACH_LAUNCH'
+      | 'BITCOIN_LAUNCH'
   ): void {
     const t = params.bootElapsedSec;
     const isPerimeter = mode === 'PERIMETER_LAUNCH';
     const isFlak = mode === 'FLAK_LAUNCH';
     const isTrench = mode === 'TRENCH_LAUNCH';
     const isApproach = mode === 'APPROACH_LAUNCH';
-    const emblem = isApproach
-      ? this.approachEmblem
-      : isTrench
-        ? this.trenchEmblem
-        : isFlak
-          ? this.flakEmblem
-          : isPerimeter
-            ? this.perimeterEmblem
-            : this.landerEmblem;
+    const isBitcoin = mode === 'BITCOIN_LAUNCH';
+    const emblem = isBitcoin
+      ? this.bitcoinEmblem
+      : isApproach
+        ? this.approachEmblem
+        : isTrench
+          ? this.trenchEmblem
+          : isFlak
+            ? this.flakEmblem
+            : isPerimeter
+              ? this.perimeterEmblem
+              : this.landerEmblem;
 
     if (t >= CARTRIDGE_LAUNCH_TIMING.HOLD_END_SEC) {
       const p = Math.min(
@@ -1796,20 +1987,28 @@ export class BootLogoRenderer {
         (t - CARTRIDGE_LAUNCH_TIMING.HOLD_END_SEC) /
           (CARTRIDGE_LAUNCH_TIMING.COMPLETE_SEC - CARTRIDGE_LAUNCH_TIMING.HOLD_END_SEC)
       );
-      this.drawCollapseProgress(ctx, w, h, p, isPerimeter || isFlak || isTrench || isApproach);
+      this.drawCollapseProgress(
+        ctx,
+        w,
+        h,
+        p,
+        isPerimeter || isFlak || isTrench || isApproach || isBitcoin
+      );
       return;
     }
 
     ctx.save();
-    ctx.fillStyle = isApproach
-      ? '#020906'
-      : isTrench
-        ? '#020805'
-        : isFlak
-          ? '#020704'
-          : isPerimeter
-            ? '#040301'
-            : '#050101';
+    ctx.fillStyle = isBitcoin
+      ? '#040301'
+      : isApproach
+        ? '#020906'
+        : isTrench
+          ? '#020805'
+          : isFlak
+            ? '#020704'
+            : isPerimeter
+              ? '#040301'
+              : '#050101';
     ctx.fillRect(0, 0, w, h);
 
     const rasterWarmup = Math.max(0, Math.min(1, t / 0.24));
@@ -1822,7 +2021,13 @@ export class BootLogoRenderer {
       const cy = h * 0.46;
       const outerR = Math.hypot(w * 0.62, h * 0.62);
       const bgGrad = ctx.createRadialGradient(cx, cy, Math.min(w, h) * 0.04, cx, cy, outerR);
-      if (isApproach) {
+      if (isBitcoin) {
+        // Warm 1979 P3 Vintage Amber-Gold & Deep Phosphor Emerald Monetary Telemetry Flood
+        bgGrad.addColorStop(0, `rgba(146, 86, 12, ${(0.90 * alpha).toFixed(3)})`);
+        bgGrad.addColorStop(0.44, `rgba(74, 44, 8, ${(0.92 * alpha).toFixed(3)})`);
+        bgGrad.addColorStop(0.78, `rgba(16, 26, 12, ${(0.96 * alpha).toFixed(3)})`);
+        bgGrad.addColorStop(1, 'rgba(3, 5, 2, 0.99)');
+      } else if (isApproach) {
         bgGrad.addColorStop(0, `rgba(14, 96, 62, ${(0.88 * alpha).toFixed(3)})`);
         bgGrad.addColorStop(0.46, `rgba(8, 52, 34, ${(0.92 * alpha).toFixed(3)})`);
         bgGrad.addColorStop(0.8, `rgba(4, 22, 16, ${(0.96 * alpha).toFixed(3)})`);
@@ -1852,6 +2057,76 @@ export class BootLogoRenderer {
       }
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, w, h);
+
+      // Live rotating orbital ledger radar & logarithmic regression asymptote behind Bitcoin Oracle emblem
+      if (isBitcoin) {
+        const scopeR = Math.min(w, h) * 0.44;
+        const sweepAng = -Math.PI * 0.65 + t * 1.65;
+        ctx.save();
+        // Concentric amber & phosphor green monetary orbital rings
+        for (let r = 1; r <= 3; r++) {
+          const rad = (scopeR * r) / 3;
+          ctx.strokeStyle =
+            r === 2
+              ? `rgba(68, 255, 119, ${(0.14 * alpha).toFixed(3)})`
+              : `rgba(255, 176, 0, ${(0.16 * alpha).toFixed(3)})`;
+          ctx.lineWidth = r === 3 ? 1.6 : 1.2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        // 12 precision outer orbital calibration ticks
+        ctx.strokeStyle = `rgba(255, 212, 118, ${(0.22 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(a) * (scopeR - 8), cy + Math.sin(a) * (scopeR - 8));
+          ctx.lineTo(cx + Math.cos(a) * (scopeR + 6), cy + Math.sin(a) * (scopeR + 6));
+          ctx.stroke();
+        }
+        // Subtle sweeping logarithmic regression rainbow ghost corridors across screen
+        for (let b = 0; b < 3; b++) {
+          ctx.strokeStyle =
+            b === 1
+              ? `rgba(68, 255, 119, ${(0.15 * alpha).toFixed(3)})`
+              : `rgba(255, 176, 0, ${(0.13 * alpha).toFixed(3)})`;
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          const steps = 28;
+          for (let i = 0; i <= steps; i++) {
+            const u = i / steps;
+            const px = w * (0.04 + u * 0.92);
+            const logCurve = Math.log(1 + 9 * u) / Math.log(10);
+            const py = h * (0.86 - b * 0.08) - logCurve * h * 0.44;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        // Dashed 21M scarcity asymptote line
+        ctx.strokeStyle = `rgba(255, 228, 143, ${(0.14 * alpha).toFixed(3)})`;
+        ctx.setLineDash([8, 8]);
+        ctx.beginPath();
+        ctx.moveTo(w * 0.04, h * 0.22);
+        ctx.lineTo(w * 0.96, h * 0.22);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Amber telemetry radar sweep wedge
+        ctx.fillStyle = `rgba(255, 176, 0, ${(0.10 * alpha).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, scopeR, sweepAng - 0.48, sweepAng);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 228, 143, ${(0.46 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(sweepAng) * scopeR, cy + Math.sin(sweepAng) * scopeR);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Live rotating 360-degree circular PPI radar scope & ILS centerline behind Borealis Approach emblem
       if (isApproach) {
@@ -1951,15 +2226,17 @@ export class BootLogoRenderer {
     if (t < CARTRIDGE_LAUNCH_TIMING.FLASH_END_SEC) {
       const u = t / CARTRIDGE_LAUNCH_TIMING.FLASH_END_SEC;
       const flashAlpha = Math.sin(u * Math.PI) * 0.65;
-      ctx.fillStyle = isApproach
-        ? `rgba(118, 255, 196, ${flashAlpha.toFixed(3)})`
-        : isTrench
-          ? `rgba(142, 245, 171, ${flashAlpha.toFixed(3)})`
-          : isFlak
-            ? `rgba(110, 255, 152, ${flashAlpha.toFixed(3)})`
-            : isPerimeter
-              ? `rgba(255, 196, 92, ${flashAlpha.toFixed(3)})`
-              : `rgba(255, 150, 120, ${flashAlpha.toFixed(3)})`;
+      ctx.fillStyle = isBitcoin
+        ? `rgba(255, 208, 96, ${flashAlpha.toFixed(3)})`
+        : isApproach
+          ? `rgba(118, 255, 196, ${flashAlpha.toFixed(3)})`
+          : isTrench
+            ? `rgba(142, 245, 171, ${flashAlpha.toFixed(3)})`
+            : isFlak
+              ? `rgba(110, 255, 152, ${flashAlpha.toFixed(3)})`
+              : isPerimeter
+                ? `rgba(255, 196, 92, ${flashAlpha.toFixed(3)})`
+                : `rgba(255, 150, 120, ${flashAlpha.toFixed(3)})`;
       ctx.fillRect(0, h * 0.5 - (4 + u * 90), w, (4 + u * 90) * 2);
     }
 
@@ -1986,7 +2263,7 @@ export class BootLogoRenderer {
       emblem.lenA * drawProgA,
       drawProgA < 0.999 && drawProgA > 0.001,
       params.timeSec,
-      isPerimeter || isFlak || isTrench || isApproach
+      isPerimeter || isFlak || isTrench || isApproach || isBitcoin
     );
 
     if (drawProgB > 0.001) {
@@ -1996,33 +2273,37 @@ export class BootLogoRenderer {
         emblem.lenB * drawProgB,
         drawProgB < 0.999,
         params.timeSec + 1.7,
-        isPerimeter || isFlak || isTrench || isApproach
+        isPerimeter || isFlak || isTrench || isApproach || isBitcoin
       );
     }
     ctx.restore();
 
     // Subtle skip prompt at bottom
     ctx.font = 'bold 14px "Share Tech Mono", monospace';
-    ctx.fillStyle = isApproach
-      ? 'rgba(142, 245, 200, 0.88)'
-      : isTrench
-        ? 'rgba(142, 245, 171, 0.88)'
-        : isFlak
-          ? 'rgba(142, 245, 171, 0.85)'
-          : isPerimeter
-            ? 'rgba(255, 208, 120, 0.78)'
-            : 'rgba(235, 245, 255, 0.72)';
+    ctx.fillStyle = isBitcoin
+      ? 'rgba(255, 214, 112, 0.88)'
+      : isApproach
+        ? 'rgba(142, 245, 200, 0.88)'
+        : isTrench
+          ? 'rgba(142, 245, 171, 0.88)'
+          : isFlak
+            ? 'rgba(142, 245, 171, 0.85)'
+            : isPerimeter
+              ? 'rgba(255, 208, 120, 0.78)'
+              : 'rgba(235, 245, 255, 0.72)';
     ctx.textAlign = 'center';
     ctx.fillText(
-      isApproach
-        ? 'CALIBRATING CARTRIDGE 05 // LV-118 BOREALIS APPROACH RAPCON [SPACE / CLICK TO SKIP]'
-        : isTrench
-          ? 'ENGAGING DROP-SHIP FLIGHT VECTOR 04 // DERELICT TRENCH 3D RUNNER [SPACE / CLICK TO SKIP]'
-          : isFlak
-            ? 'CALIBRATING CARTRIDGE 03 // LV-426 SURFACE-TO-ORBIT FLAK NET RADAR [SPACE / CLICK TO SKIP]'
-            : isPerimeter
-              ? 'MOUNTING CARTRIDGE 02 // SEC-01 HADLEY MED-LAB CAD SCHEMATIC [SPACE / CLICK TO SKIP]'
-              : 'MOUNTING CARTRIDGE 01 // LV-426 ORBITAL DESCENT TELEMETRY [SPACE / CLICK TO SKIP]',
+      isBitcoin
+        ? 'MOUNTING CARTRIDGE 06 // SECTOR 21M BITCOIN ORACLE TELEMETRY [SPACE / CLICK TO SKIP]'
+        : isApproach
+          ? 'CALIBRATING CARTRIDGE 05 // LV-118 BOREALIS APPROACH RAPCON [SPACE / CLICK TO SKIP]'
+          : isTrench
+            ? 'ENGAGING DROP-SHIP FLIGHT VECTOR 04 // DERELICT TRENCH 3D RUNNER [SPACE / CLICK TO SKIP]'
+            : isFlak
+              ? 'CALIBRATING CARTRIDGE 03 // LV-426 SURFACE-TO-ORBIT FLAK NET RADAR [SPACE / CLICK TO SKIP]'
+              : isPerimeter
+                ? 'MOUNTING CARTRIDGE 02 // SEC-01 HADLEY MED-LAB CAD SCHEMATIC [SPACE / CLICK TO SKIP]'
+                : 'MOUNTING CARTRIDGE 01 // LV-426 ORBITAL DESCENT TELEMETRY [SPACE / CLICK TO SKIP]',
       w * 0.5,
       h - 28
     );
@@ -2085,7 +2366,13 @@ export class BootLogoRenderer {
 
     ctx.font = font('data', isNarrow ? 12 : 14);
     ctx.fillStyle = 'rgba(68, 255, 119, 0.78)';
-    ctx.fillText('SYSTEM STATE: STANDBY  //  5 ARCADE SIMULATION CARTRIDGES LOADED', marginX, topY + 28);
+    drawEllipsizedText(
+      ctx,
+      'SYSTEM STATE: STANDBY  //  6 SYSTEM CARTRIDGES LOADED',
+      marginX,
+      topY + 28,
+      w - marginX * 2
+    );
 
     // Centered tactile backlit Aerospace Breaker Button
     const btnW = Math.min(500, w - 48);

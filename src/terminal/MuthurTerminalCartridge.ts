@@ -38,7 +38,7 @@ interface TerminalHitBox {
 
 interface CartridgeBaySpec {
   slotCode: string;
-  keyNum: '1' | '2' | '3' | '4' | '5';
+  keyNum: '1' | '2' | '3' | '4' | '5' | '6';
   programId: CartridgeProgramId;
   title: string;
   ruleset: string;
@@ -98,6 +98,16 @@ const CARTRIDGE_BAYS: readonly CartridgeBaySpec[] = [
     accent: THEME.TEXT_PRIMARY,
     accentKind: 'green',
   },
+  {
+    slotCode: 'SLOT 06',
+    keyNum: '6',
+    programId: 'bitcoin',
+    title: 'BITCOIN ORACLE',
+    ruleset: 'LIVE BTC TELEMETRY // 21M',
+    icon: SEMIOTIC_ICONS.DIAMOND,
+    accent: THEME.ACCENT_AMBER,
+    accentKind: 'amber',
+  },
 ];
 
 const INITIAL_HEADER_LINES: readonly TerminalLine[] = [
@@ -110,7 +120,7 @@ const INITIAL_HEADER_LINES: readonly TerminalLine[] = [
     tone: 'green',
   },
   {
-    text: 'PRESS [1-5] OR CLICK ANY SYSTEM PROGRAM TO LAUNCH INSTANTLY.',
+    text: 'PRESS [1-6] OR CLICK ANY SYSTEM PROGRAM TO LAUNCH INSTANTLY.',
     tone: 'bright',
   },
   {
@@ -130,6 +140,7 @@ const AUTOCOMPLETE_COMMANDS = [
   'RUN 3',
   'RUN 4',
   'RUN 5',
+  'RUN 6',
   'LANDER',
   'PERIMETER',
   'FLAK',
@@ -137,6 +148,10 @@ const AUTOCOMPLETE_COMMANDS = [
   'APPROACH',
   'BOREALIS',
   'RAPCON',
+  'BITCOIN',
+  'BTC',
+  'ORACLE',
+  'MARKET',
   'QUERY ',
   'ASK ',
   'CREW',
@@ -453,7 +468,7 @@ export class MuthurTerminalCartridge implements Cartridge {
           return;
         }
 
-        // Instant [1-4] cartridge launch when CLI input buffer is empty!
+        // Instant [1-6] cartridge launch when CLI input buffer is empty!
         if (
           !this.destructActive &&
           this.inputBuffer.length === 0 &&
@@ -950,6 +965,24 @@ export class MuthurTerminalCartridge implements Cartridge {
       return;
     }
 
+    if (
+      trimmed === '6' ||
+      trimmed === '06' ||
+      trimmed === 'RUN 6' ||
+      trimmed === 'RUN 06' ||
+      trimmed === 'LOAD 6' ||
+      trimmed === 'LOAD 06' ||
+      trimmed === 'BITCOIN' ||
+      trimmed === 'BTC' ||
+      trimmed === 'ORACLE' ||
+      trimmed === 'BITCOIN ORACLE' ||
+      trimmed === 'MARKET' ||
+      trimmed === '21M'
+    ) {
+      this.launchCartridgeInstant('bitcoin');
+      return;
+    }
+
     // 5. Clear / CLS
     if (trimmed === 'CLS' || trimmed === 'CLEAR') {
       this.glitchPulse = 0.22;
@@ -964,7 +997,7 @@ export class MuthurTerminalCartridge implements Cartridge {
         [
           echoLine,
           {
-            text: 'PROGRAMS    : [1] LANDER | [2] PERIMETER | [3] FLAK | [4] TRENCH | [5] APPROACH',
+            text: 'PROGRAMS    : [1] LANDER | [2] PERIMETER | [3] FLAK | [4] TRENCH | [5] APPROACH | [6] BITCOIN',
             tone: 'bright',
           },
           { text: 'TELEMETRY   : LEADERBOARD | DIAG | DIR | CLS | WHEEL / PGUP / PGDN SCROLL', tone: 'green' },
@@ -1013,6 +1046,9 @@ export class MuthurTerminalCartridge implements Cartridge {
       } else if (/\b(JONES|JONESY|CAT)\b/.test(q)) {
         reply = 'BIOLOGICAL ASSET JONESY [FELINE]: VITALS NOMINAL. LOCATED ON C-DECK.';
         tone = 'bright';
+      } else if (/\b(BITCOIN|BTC|SATOSHI|ORACLE|21M)\b/.test(q)) {
+        reply = 'HARD-CAP MONETARY PROTOCOL [21,000,000 BTC]. EXECUTE ROM 06 FOR LIVE TELEMETRY.';
+        tone = 'amber';
       }
 
       this.appendLines([echoLine, { text: `MU-TH-UR: "${reply}"`, tone }], true);
@@ -1178,10 +1214,21 @@ export class MuthurTerminalCartridge implements Cartridge {
       this.host.audio.playAlienComputerActivity(0.45);
       const out: TerminalLine[] = [
         echoLine,
-        { text: 'ORBITAL RELAY // LEADERBOARD ACROSS ALL 5 PROGRAMS (SCROLL FOR FULL LIST):', tone: 'amber' },
+        {
+          text: 'ORBITAL RELAY // LEADERBOARD ACROSS 5 RANKED PROGRAMS + SLOT 06 TELEMETRY:',
+          tone: 'amber',
+        },
       ];
 
       for (const bay of CARTRIDGE_BAYS) {
+        if (bay.programId === 'bitcoin') {
+          out.push({ text: `[${bay.slotCode}] ${bay.title}`, tone: 'amber' });
+          out.push({
+            text: `  ${SEMIOTIC_ICONS.DOT_LIVE} LIVE TELEMETRY MODULE (UNRANKED) // 21M MARKET & ON-CHAIN FEED`,
+            tone: 'secondary',
+          });
+          continue;
+        }
         const list = this.hubLeaders.getTopScores(bay.programId);
         const st = this.hubLeaders.getLeaderState(bay.programId).status;
         out.push({ text: `[${bay.slotCode}] ${bay.title}`, tone: 'bright' });
@@ -1224,6 +1271,7 @@ export class MuthurTerminalCartridge implements Cartridge {
           { text: '  03  FLAK_NET.SIM            31,744 B   [ORBITAL INTERCEPT]', tone: 'green' },
           { text: '  04  DERELICT_TRENCH.SIM     36,864 B   [3D VECTOR SORTIE]', tone: 'green' },
           { text: '  05  BOREALIS_APPROACH.SIM   38,912 B   [LV-118 RAPCON ATC]', tone: 'green' },
+          { text: '  06  BITCOIN_ORACLE.TEL      42,100 B   [LIVE BTC TELEMETRY // 21M]', tone: 'amber' },
           { text: '  99  SPECIAL_ORDER_937.ENC    1,024 B   [EYES ONLY // RESTRICTED]', tone: 'amber' },
         ],
         true
@@ -1322,7 +1370,7 @@ export class MuthurTerminalCartridge implements Cartridge {
       [
         echoLine,
         {
-          text: "DOES NOT COMPUTE // PRESS [1-5] FOR CARTRIDGES, TYPE 'HELP', OR PRESS [TAB].",
+          text: "DOES NOT COMPUTE // PRESS [1-6] FOR CARTRIDGES, TYPE 'HELP', OR PRESS [TAB].",
           tone: 'amber',
         },
       ],
@@ -1650,8 +1698,8 @@ export class MuthurTerminalCartridge implements Cartridge {
       this.renderCliZone(ctx, pad, bodyTop, cliPanelW, bodyH, timeSec);
       this.renderCartridgeBayZone(ctx, pad + cliPanelW + gap, bodyTop, bayPanelW, bodyH, timeSec, false);
     } else {
-      // Compact vertical 2-zone stack for narrow / mobile screens (Top: 5 Cartridge Bays, Bottom: CLI)
-      const bayH = Math.min(256, Math.max(198, Math.round(bodyH * 0.45)));
+      // Compact vertical 2-zone stack for narrow / mobile screens (Top: 6 Cartridge Bays 2x3, Bottom: CLI)
+      const bayH = Math.min(266, Math.max(204, Math.round(bodyH * 0.45)));
       const cliY = bodyTop + bayH + 10;
       const cliH = Math.max(160, bodyTop + bodyH - cliY);
 
@@ -2053,13 +2101,22 @@ export class MuthurTerminalCartridge implements Cartridge {
     ctx.textBaseline = 'middle';
     ctx.font = font('micro', 12);
     ctx.fillStyle = THEME.ACCENT_AMBER;
-    drawEllipsizedText(ctx, 'SYSTEM PROGRAM DIRECTORY // ROM [1-5]', x + 12, y + hdrH * 0.5 + 0.5, w - 24);
+    drawEllipsizedText(ctx, 'SYSTEM PROGRAM DIRECTORY // ROM [1-6]', x + 12, y + hdrH * 0.5 + 0.5, w - 24);
 
     const padInner = 12;
     const availW = w - padInner * 2;
-    const listTop = y + hdrH + 10;
+    const listTop = y + hdrH + (compactGrid ? 8 : 10);
 
-    const formatChamp = (programId: CartridgeProgramId): { text: string; live: boolean } => {
+    const formatChamp = (
+      programId: CartridgeProgramId
+    ): { text: string; live: boolean; isOracle?: boolean } => {
+      if (programId === 'bitcoin') {
+        return {
+          text: `${SEMIOTIC_ICONS.DOT_LIVE} LIVE MARKET FEED // 21M`,
+          live: true,
+          isOracle: true,
+        };
+      }
       const st = this.hubLeaders.getLeaderState(programId);
       if (st.leader) {
         return {
@@ -2074,8 +2131,8 @@ export class MuthurTerminalCartridge implements Cartridge {
     };
 
     if (compactGrid) {
-      // Compact 2-column (3-row) Mainframe ROM Selector for narrow viewports (5th slot spans full width)
-      const availH = Math.max(132, y + h - listTop - 10);
+      // Compact 2-column x 3-row Mainframe ROM Selector for narrow viewports (6 symmetric bays)
+      const availH = Math.max(144, y + h - listTop - 8);
       const gap = 6;
       const rowCount = Math.ceil(CARTRIDGE_BAYS.length / 2);
       const cellW = Math.floor((availW - gap) * 0.5);
@@ -2091,6 +2148,7 @@ export class MuthurTerminalCartridge implements Cartridge {
         const rect: ViewportRect = { x: bx, y: by, width: bw, height: cellH };
         const id = `bay-slot-${bay.keyNum}`;
         const hov = this.hoveredHitId === id;
+        const isOracle = bay.programId === 'bitcoin';
 
         this.hitBoxes.push({
           id,
@@ -2098,25 +2156,41 @@ export class MuthurTerminalCartridge implements Cartridge {
           action: () => this.launchCartridgeInstant(bay.programId),
         });
 
-        ctx.fillStyle = hov ? 'rgba(68, 255, 119, 0.14)' : 'rgba(5, 15, 9, 0.92)';
+        ctx.fillStyle = hov
+          ? isOracle
+            ? 'rgba(255, 176, 0, 0.16)'
+            : 'rgba(68, 255, 119, 0.14)'
+          : 'rgba(5, 15, 9, 0.92)';
         ctx.fillRect(bx, by, bw, cellH);
-        ctx.strokeStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.BORDER_SUBTLE;
+        ctx.strokeStyle = hov
+          ? THEME.ACCENT_AMBER_HI
+          : isOracle
+            ? 'rgba(255, 176, 0, 0.42)'
+            : THEME.BORDER_SUBTLE;
         ctx.lineWidth = hov ? 1.8 : 1.1;
         ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, cellH - 1);
 
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = font('head', 13);
-        ctx.fillStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.TEXT_PRIMARY;
-        drawEllipsizedText(ctx, `[0${bay.keyNum}] ${bay.title}`, bx + 10, by + cellH * 0.34, bw - 18);
+        ctx.fillStyle = hov
+          ? THEME.ACCENT_AMBER_HI
+          : isOracle
+            ? THEME.ACCENT_AMBER
+            : THEME.TEXT_PRIMARY;
+        drawEllipsizedText(ctx, `[0${bay.keyNum}] ${bay.title}`, bx + 10, by + cellH * 0.33, bw - 18);
 
         ctx.font = font('micro', 12);
-        ctx.fillStyle = THEME.TEXT_SECONDARY;
         const champ = formatChamp(bay.programId);
-        drawEllipsizedText(ctx, champ.text, bx + 10, by + cellH * 0.72, bw - 18);
+        ctx.fillStyle = champ.isOracle
+          ? hov
+            ? THEME.ACCENT_AMBER_HI
+            : THEME.TEXT_PRIMARY
+          : THEME.TEXT_SECONDARY;
+        drawEllipsizedText(ctx, champ.text, bx + 10, by + cellH * 0.73, bw - 18);
       });
     } else {
-      // Authentic 1979 CRT Program Directory: 5 crisp rows sized cleanly for 1440x900 & 1280x720
+      // Authentic 1979 CRT Program Directory: 6 crisp rows sized cleanly for 1440x900, 1280x720 & 1024x720
       // + Super-Obvious 1979 1.5X Ranked Score Challenge Toggle + Live Selected Program Dossier
       const is1979Dir = isCrt1979Typography();
       const crtOn = this.host.getCrtPreset() === 'CLASSIC_1979';
@@ -2143,16 +2217,24 @@ export class MuthurTerminalCartridge implements Cartridge {
       const dirTop = listTop + bannerH + 8;
       const colHdrH = 22;
       const rowsStartY = dirTop + colHdrH;
-      const availBelowHdr = Math.max(180, y + h - rowsStartY - 10);
+      const availBelowHdr = Math.max(200, y + h - rowsStartY - 10);
       const bayCount = CARTRIDGE_BAYS.length;
-      const rowGap = 5;
-      const reserveDossier = availBelowHdr >= 470 ? (is1979Dir ? 216 : 196) : 0;
-      const minRowH = is1979Dir ? 52 : 48;
-      const maxRowH = is1979Dir ? 68 : 62;
+      const rowGap = availBelowHdr < 560 ? 4 : 5;
+      const reserveDossier =
+        availBelowHdr >= (is1979Dir ? 490 : 450) ? (is1979Dir ? 186 : 176) : 0;
+      const minRowH = is1979Dir ? 48 : 44;
+      const maxRowH = is1979Dir ? 62 : 56;
       const budgetForRows = availBelowHdr - reserveDossier - (reserveDossier > 0 ? 8 : 0);
-      const effectiveRowH = Math.max(
-        minRowH,
-        Math.min(maxRowH, Math.floor((budgetForRows - rowGap * (bayCount - 1)) / bayCount))
+      const hardMaxRowH = Math.max(
+        36,
+        Math.floor((availBelowHdr - rowGap * (bayCount - 1)) / bayCount)
+      );
+      const effectiveRowH = Math.min(
+        hardMaxRowH,
+        Math.max(
+          minRowH,
+          Math.min(maxRowH, Math.floor((budgetForRows - rowGap * (bayCount - 1)) / bayCount))
+        )
       );
 
       let focusedBay: CartridgeBaySpec = CARTRIDGE_BAYS[0];
@@ -2186,6 +2268,7 @@ export class MuthurTerminalCartridge implements Cartridge {
         const rect: ViewportRect = { x: bx, y: by, width: availW, height: effectiveRowH };
         const id = `bay-slot-${bay.keyNum}`;
         const hov = this.hoveredHitId === id;
+        const isOracle = bay.programId === 'bitcoin';
 
         this.hitBoxes.push({
           id,
@@ -2193,10 +2276,22 @@ export class MuthurTerminalCartridge implements Cartridge {
           action: () => this.launchCartridgeInstant(bay.programId),
         });
 
-        // Clean monochrome CRT directory row (no thick rainbow stripes or SaaS card chrome)
-        ctx.fillStyle = hov ? 'rgba(68, 255, 119, 0.14)' : idx % 2 === 0 ? 'rgba(6, 18, 11, 0.84)' : 'rgba(4, 13, 8, 0.84)';
+        // Clean monochrome CRT directory row (with subtle amber-gold highlight for live Oracle bay)
+        ctx.fillStyle = hov
+          ? isOracle
+            ? 'rgba(255, 176, 0, 0.16)'
+            : 'rgba(68, 255, 119, 0.14)'
+          : isOracle
+            ? 'rgba(18, 16, 6, 0.88)'
+            : idx % 2 === 0
+              ? 'rgba(6, 18, 11, 0.84)'
+              : 'rgba(4, 13, 8, 0.84)';
         ctx.fillRect(bx, by, availW, effectiveRowH);
-        ctx.strokeStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.BORDER_SUBTLE;
+        ctx.strokeStyle = hov
+          ? THEME.ACCENT_AMBER_HI
+          : isOracle
+            ? 'rgba(255, 176, 0, 0.42)'
+            : THEME.BORDER_SUBTLE;
         ctx.lineWidth = hov ? 1.8 : 1.0;
         ctx.strokeRect(bx + 0.5, by + 0.5, availW - 1, effectiveRowH - 1);
 
@@ -2216,32 +2311,52 @@ export class MuthurTerminalCartridge implements Cartridge {
         ctx.font = font('data', 13);
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.TEXT_SECONDARY;
+        ctx.fillStyle = hov
+          ? THEME.ACCENT_AMBER_HI
+          : isOracle
+            ? THEME.ACCENT_AMBER
+            : THEME.TEXT_SECONDARY;
         ctx.fillText(execTag, execRight, line1Y);
         const execReserve = hov ? 62 : 40;
 
         const titleMaxW = Math.max(120, availW - 24 - execReserve);
         ctx.textAlign = 'left';
-        ctx.font = font('head', effectiveRowH < 58 ? 14 : 15);
-        ctx.fillStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.TEXT_PRIMARY;
+        ctx.font = font('head', effectiveRowH < 54 ? 13 : effectiveRowH < 58 ? 14 : 15);
+        ctx.fillStyle = hov
+          ? THEME.ACCENT_AMBER_HI
+          : isOracle
+            ? THEME.ACCENT_AMBER
+            : THEME.TEXT_PRIMARY;
         drawEllipsizedText(ctx, `0${bay.keyNum}  ${bay.title}`, textX, line1Y, titleMaxW);
 
-        // Row 2: Full-width split — Mode left, #01 Leader right (zero truncation on long callsigns!)
+        // Row 2: Full-width split — Mode left, #01 Leader or Live Oracle Feed Badge right
         const champ = formatChamp(bay.programId);
         const champCompact = champ.text.replace(/\s+PTS$/, '');
         ctx.font = font('micro', 12);
-        const champW = Math.min(availW * 0.56, Math.ceil(ctx.measureText(champCompact).width) + 4);
+        const maxChampShare = champ.isOracle ? 0.60 : 0.56;
+        const champW = Math.min(availW * maxChampShare, Math.ceil(ctx.measureText(champCompact).width) + 4);
         ctx.textAlign = 'right';
-        ctx.fillStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.TEXT_BRIGHT;
+        if (champ.isOracle) {
+          const pulseLive = 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(_timeSec * 4.2));
+          ctx.fillStyle = hov
+            ? THEME.ACCENT_AMBER_HI
+            : `rgba(68, 255, 119, ${pulseLive.toFixed(2)})`;
+        } else {
+          ctx.fillStyle = hov ? THEME.ACCENT_AMBER_HI : THEME.TEXT_BRIGHT;
+        }
         drawEllipsizedText(ctx, champCompact, execRight, line2Y, champW);
 
         ctx.textAlign = 'left';
-        ctx.fillStyle = hov ? THEME.TEXT_BRIGHT : THEME.TEXT_SECONDARY;
-        const modeMaxW = Math.max(80, availW - 24 - champW - 10);
+        ctx.fillStyle = hov
+          ? THEME.TEXT_BRIGHT
+          : isOracle
+            ? 'rgba(255, 206, 108, 0.82)'
+            : THEME.TEXT_SECONDARY;
+        const modeMaxW = Math.max(76, availW - 24 - champW - 10);
         drawEllipsizedText(ctx, bay.ruleset, textX, line2Y, modeMaxW);
       });
 
-      // Lower Right Mainframe Telemetry Panel: Selected Program Brief + Live Top-3/Top-5 Leaderboard
+      // Lower Right Mainframe Telemetry Panel: Selected Program Brief + Live Leaderboard / Oracle Channels
       const dossierTop = rowsStartY + bayCount * effectiveRowH + (bayCount - 1) * rowGap + 8;
       const dossierH = y + h - 10 - dossierTop;
       if (dossierH >= 116) {
@@ -2290,6 +2405,10 @@ export class MuthurTerminalCartridge implements Cartridge {
             brief: 'LV-118 RAPCON radar approach — vector dropships, heavies & tugs.',
             keys: 'Drag Vector · Snap Gate/Fix · RMB/DblClk Go-Around · Strip Ping',
           },
+          bitcoin: {
+            brief: 'Live Bitcoin market, Cowen risk bands, mempool, treasuries & Cycle Pilot sim.',
+            keys: '1-5 Stations · L Log/Lin · H Guide · ESC Menu',
+          },
         };
         const info = BRIEF_BY_ID[focusedBay.programId];
 
@@ -2312,7 +2431,7 @@ export class MuthurTerminalCartridge implements Cartridge {
         drawEllipsizedText(ctx, `KEYS: ${info.keys}`, dx + 10, curY + 2, dw - 20);
         curY += is1979Dir ? 21 : 19;
 
-        // Live Leaderboard Preview (strictly bounded above footTop so ZERO clipping in Clean or 1979 Mode!)
+        // Live Leaderboard Preview or Oracle Telemetry Stations (strictly bounded above footTop!)
         if (footTop - curY >= 42) {
           ctx.strokeStyle = THEME.BORDER_SUBTLE;
           ctx.lineWidth = 1.0;
@@ -2322,31 +2441,58 @@ export class MuthurTerminalCartridge implements Cartridge {
           ctx.stroke();
 
           const boardRowStep = is1979Dir ? 22 : 19;
-          const maxBoardRows = dossierH >= (is1979Dir ? 290 : 260) ? 5 : 3;
-          ctx.font = font('micro', 12);
-          ctx.fillStyle = THEME.ACCENT_AMBER;
-          ctx.fillText(`LIVE LEADERBOARD // TOP ${maxBoardRows}`, dx + 10, curY + 9);
-          curY += is1979Dir ? 25 : 22;
+          if (focusedBay.programId === 'bitcoin') {
+            ctx.font = font('micro', 12);
+            ctx.fillStyle = THEME.ACCENT_AMBER;
+            ctx.fillText('LIVE TELEMETRY STATIONS // UNRANKED', dx + 10, curY + 9);
+            curY += is1979Dir ? 25 : 22;
 
-          const top = this.hubLeaders.getTopScores(focusedBay.programId).slice(0, maxBoardRows);
-          if (top.length === 0) {
-            if (curY + 8 <= footTop - 4) {
-              ctx.font = font('data', 12);
-              ctx.fillStyle = THEME.TEXT_SECONDARY;
-              ctx.fillText('AWAITING ORBITAL TELEMETRY...', dx + 10, curY + 2);
-            }
-          } else {
-            top.forEach((entry, idx) => {
-              if (curY + 10 > footTop - 4) return;
+            const stations: ReadonlyArray<readonly [string, string]> = [
+              ['01 COMMAND DECK', 'SPOT · LOG RAINBOW'],
+              ['02 RISK & CYCLES', 'COWEN · BMSB · PI'],
+              ['03 ON-CHAIN NET', 'MEMPOOL · MAYER · PUELL'],
+              ['04 TREASURY MACRO', '21M · MSTR · HURDLE'],
+              ['05 CYCLE PILOT', 'INTERACTIVE SIM'],
+            ];
+            for (let idx = 0; idx < stations.length; idx++) {
+              if (curY + 10 > footTop - 4) break;
+              const [leftLbl, rightLbl] = stations[idx];
               ctx.font = font('data', 12);
               ctx.textAlign = 'left';
               ctx.fillStyle = idx === 0 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_PRIMARY;
-              ctx.fillText(`#0${idx + 1}  ${entry.callsign}`, dx + 10, curY + 2);
+              drawEllipsizedText(ctx, leftLbl, dx + 10, curY + 2, Math.max(80, (dw - 28) * 0.48));
               ctx.textAlign = 'right';
               ctx.fillStyle = idx === 0 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_BRIGHT;
-              ctx.fillText(`${entry.score.toLocaleString()} PTS`, dx + dw - 10, curY + 2);
+              drawEllipsizedText(ctx, rightLbl, dx + dw - 10, curY + 2, Math.max(80, (dw - 28) * 0.50));
               curY += boardRowStep;
-            });
+            }
+          } else {
+            const maxBoardRows = dossierH >= (is1979Dir ? 290 : 260) ? 5 : 3;
+            ctx.font = font('micro', 12);
+            ctx.fillStyle = THEME.ACCENT_AMBER;
+            ctx.fillText(`LIVE LEADERBOARD // TOP ${maxBoardRows}`, dx + 10, curY + 9);
+            curY += is1979Dir ? 25 : 22;
+
+            const top = this.hubLeaders.getTopScores(focusedBay.programId).slice(0, maxBoardRows);
+            if (top.length === 0) {
+              if (curY + 8 <= footTop - 4) {
+                ctx.font = font('data', 12);
+                ctx.fillStyle = THEME.TEXT_SECONDARY;
+                ctx.fillText('AWAITING ORBITAL TELEMETRY...', dx + 10, curY + 2);
+              }
+            } else {
+              top.forEach((entry, idx) => {
+                if (curY + 10 > footTop - 4) return;
+                ctx.font = font('data', 12);
+                ctx.textAlign = 'left';
+                ctx.fillStyle = idx === 0 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_PRIMARY;
+                ctx.fillText(`#0${idx + 1}  ${entry.callsign}`, dx + 10, curY + 2);
+                ctx.textAlign = 'right';
+                ctx.fillStyle = idx === 0 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_BRIGHT;
+                ctx.fillText(`${entry.score.toLocaleString()} PTS`, dx + dw - 10, curY + 2);
+                curY += boardRowStep;
+              });
+            }
           }
         }
 
@@ -2366,7 +2512,7 @@ export class MuthurTerminalCartridge implements Cartridge {
           ctx.fillStyle = THEME.TEXT_SECONDARY;
           drawEllipsizedText(
             ctx,
-            `PRESS [1-5] OR CLICK ROW TO EXECUTE ROM 0${focusedBay.keyNum}`,
+            `PRESS [1-6] OR CLICK ROW TO EXECUTE ROM 0${focusedBay.keyNum}`,
             dx + 10,
             footY + 9,
             dw - 20

@@ -3,6 +3,7 @@ import { MusicManager } from '../audio/MusicManager';
 import { PHYSICS } from '../constants';
 import { GameController } from '../game/GameController';
 import { BorealisApproachCartridge } from '../games/borealisApproach/ApproachCartridge';
+import { BtcOracleCartridge } from '../games/btcOracle/BtcOracleCartridge';
 import { DerelictTrenchCartridge } from '../games/derelictTrench/DerelictTrenchCartridge';
 import { FlakNetCartridge } from '../games/flakNet/FlakNetCartridge';
 import { PerimeterCartridge } from '../perimeter/PerimeterCartridge';
@@ -36,6 +37,7 @@ const PROGRAM_LABELS: Record<CartridgeProgramId, string> = {
   flak: 'SLOT 03 // FLAK NET',
   trench: 'SLOT 04 // DERELICT TRENCH',
   approach: 'SLOT 05 // BOREALIS APPROACH',
+  bitcoin: 'SLOT 06 // BITCOIN ORACLE',
 };
 
 type HostStage = 'BOOT_HANDSHAKE' | 'CARTRIDGE_LAUNCH' | 'RELAY_SNAP' | 'ACTIVE_CARTRIDGE';
@@ -57,6 +59,7 @@ export class CartridgeHost implements HostEnvironment {
   private flakCartridge: FlakNetCartridge;
   private trenchCartridge: DerelictTrenchCartridge;
   private approachCartridge: BorealisApproachCartridge;
+  private bitcoinCartridge: BtcOracleCartridge;
   private activeCartridge: Cartridge | null = null;
   private activeProgramId: CartridgeProgramId | 'hub' = 'hub';
 
@@ -115,6 +118,7 @@ export class CartridgeHost implements HostEnvironment {
     this.flakCartridge = new FlakNetCartridge(this);
     this.trenchCartridge = new DerelictTrenchCartridge(this);
     this.approachCartridge = new BorealisApproachCartridge(this);
+    this.bitcoinCartridge = new BtcOracleCartridge(this);
 
     const syncFs = () => {
       const docAny = document as Document & { webkitFullscreenElement?: Element | null };
@@ -159,7 +163,8 @@ export class CartridgeHost implements HostEnvironment {
               item === 'perimeter' ||
               item === 'flak' ||
               item === 'trench' ||
-              item === 'approach'
+              item === 'approach' ||
+              item === 'bitcoin'
             ) {
               this.launchedThisSession.add(item);
             }
@@ -429,6 +434,8 @@ export class CartridgeHost implements HostEnvironment {
       this.mountCartridge(this.trenchCartridge, 'trench');
     } else if (program === 'approach') {
       this.mountCartridge(this.approachCartridge, 'approach');
+    } else if (program === 'bitcoin') {
+      this.mountCartridge(this.bitcoinCartridge, 'bitcoin');
     } else {
       this.mountCartridge(this.flakCartridge, 'flak');
     }
@@ -769,15 +776,17 @@ export class CartridgeHost implements HostEnvironment {
         hoveredButtonId: null,
         buttonsOut: this.bootButtons,
         sequenceMode:
-          this.launchingProgram === 'approach'
-            ? 'APPROACH_LAUNCH'
-            : this.launchingProgram === 'trench'
-              ? 'TRENCH_LAUNCH'
-              : this.launchingProgram === 'flak'
-                ? 'FLAK_LAUNCH'
-                : this.launchingProgram === 'perimeter'
-                  ? 'PERIMETER_LAUNCH'
-                  : 'LANDER_LAUNCH',
+          this.launchingProgram === 'bitcoin'
+            ? 'BITCOIN_LAUNCH'
+            : this.launchingProgram === 'approach'
+              ? 'APPROACH_LAUNCH'
+              : this.launchingProgram === 'trench'
+                ? 'TRENCH_LAUNCH'
+                : this.launchingProgram === 'flak'
+                  ? 'FLAK_LAUNCH'
+                  : this.launchingProgram === 'perimeter'
+                    ? 'PERIMETER_LAUNCH'
+                    : 'LANDER_LAUNCH',
       });
       shaderParams.interference = 0.03;
     } else if (this.activeCartridge) {
