@@ -72,7 +72,11 @@ export class FreeOnChainProvider implements OnChainProvider {
       14_000
     );
 
-    const asOfDate = data.etfFlows?.asOfDate || data.onchain?.asOfDate || '';
+    const asOfDate =
+      data.onchain?.sthAsOfDate ||
+      data.onchain?.asOfDate ||
+      data.etfFlows?.asOfDate ||
+      '';
     const isDelayed = Boolean(data.onchain?.isDelayedFreeTier);
 
     return {

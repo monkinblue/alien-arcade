@@ -983,12 +983,14 @@ export class BtcPanelsRenderer {
     const oiRatio = safeNum(derivatives.oiToMcapPct, 0);
     const oiDd = derivatives.oiDrawdown30dPct;
     const isOiWipeout = oiDd !== null && oiDd <= -15;
+    const venueSubsetLabel =
+      derivatives.venues.length > 0 ? `${derivatives.venues.length}-VENUE SUBSET` : 'PERP SUBSET';
     const oiInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX + cardW + gap, y: rect.y, width: rightW - cardW - gap, height: cardH },
       {
         title: 'AGG OI / BTC MCAP',
-        subtitle: derivatives.venues.map((v) => v.venue.slice(0, 3)).join(' · ') || 'PERP VENUES',
+        subtitle: venueSubsetLabel,
         badgeText: isOiWipeout ? '★ OI WIPEOUT' : derivFresh.text,
         badgeTone: isOiWipeout ? 'live' : derivFresh.tone,
         accentColor: isOiWipeout ? THEME.TEXT_PRIMARY : oiRatio > 3.5 ? THEME.ACCENT_AMBER : THEME.ACCENT_CYAN,
@@ -1002,7 +1004,7 @@ export class BtcPanelsRenderer {
       ctx,
       { x: oiInner.x, y: oiInner.y, width: oiInner.width, height: oiGaugeH },
       {
-        label: 'OI / MCAP RATIO',
+        label: derivatives.venues.length > 0 ? `${derivatives.venues.length}-VENUE OI / MCAP` : 'OI / MCAP RATIO',
         valueText: `${oiRatio.toFixed(2)}%`,
         subText: `AGG ${formatUsdCompact(derivatives.aggregatedOiUsd)} · 7D ${
           derivatives.oiChange7dPct !== null ? formatPct(derivatives.oiChange7dPct, 1) : '--'
@@ -1156,25 +1158,29 @@ export class BtcPanelsRenderer {
     const rightX = rect.x + leftW + gap;
     const rightW = Math.max(260, rect.width - leftW - gap);
 
-    const sthFresh = formatFreshnessBadge(
-      onchainFlows.sth.isDelayedFreeTier ? 'DELAYED_7D' : 'DAILY',
-      onchainFlows.sth.asOfDateStr,
-      onchainFlows.lastUpdatedMs,
-      {
-        isDelayedFreeTier: onchainFlows.sth.isDelayedFreeTier,
-        lagDays: onchainFlows.sth.lagDays,
-      }
-    );
+    const sth = onchainFlows.sth;
+    const sthDate = sth.asOfDate || sth.asOfDateStr;
+    const sthDateShort = sthDate && sthDate.length >= 10 ? formatShortIsoDate(sthDate) : '';
+    const sthFresh: FreshnessBadge = sth.isProxy
+      ? { text: sthDateShort ? `◈ 155D PROXY · ${sthDateShort}` : '◈ 155D PROXY', tone: 'cyan' }
+      : sth.isDelayedFreeTier || sth.lagDays >= 3
+        ? {
+            text: sthDateShort
+              ? `◷ ${sth.lagDays || 7}D LAG (${sthDateShort})`
+              : `◷ ${sth.lagDays || 7}D LAG`,
+            tone: 'amber',
+          }
+        : formatFreshnessBadge('DAILY', sthDate, onchainFlows.lastUpdatedMs);
 
     const scopeInner = drawNostromoPanelFrame(
       ctx,
       { x: rect.x, y: rect.y, width: leftW, height: topH },
       {
         title: 'SPOT vs STH REALIZED PRICE',
-        subtitle: `STH-RP ${formatUsd(onchainFlows.sth.realizedPrice, 0)} (${formatPct(onchainFlows.sth.distancePct, 1)})`,
-        badgeText: onchainFlows.sth.dipBuySignal ? '★ STH DIP BUY' : sthFresh.text,
-        badgeTone: onchainFlows.sth.dipBuySignal ? 'live' : sthFresh.tone,
-        accentColor: onchainFlows.sth.dipBuySignal ? THEME.TEXT_PRIMARY : THEME.ACCENT_CYAN,
+        subtitle: `STH-RP ${formatUsd(sth.realizedPrice, 0)} (${formatPct(sth.distancePct, 1)})`,
+        badgeText: sthFresh.text,
+        badgeTone: sthFresh.tone,
+        accentColor: sth.dipBuySignal ? THEME.TEXT_PRIMARY : THEME.ACCENT_CYAN,
         timeSec,
         showGrid: false,
         ...this.helpOpts('t3_sth_scope', hoverEnabled, params.hoveredButtonId),
@@ -1273,12 +1279,16 @@ export class BtcPanelsRenderer {
           activeOcOsc === 'MVRV' ? onchainFlows.mvrv.history : onchainFlows.sth.soprHistory,
         badgePrefix:
           activeOcOsc === 'MVRV'
-            ? onchainFlows.mvrv.isDelayedFreeTier
-              ? 'MVRV (◷7D)'
-              : 'MVRV'
-            : onchainFlows.sth.isDelayedFreeTier
-              ? 'STH-SOPR (◷7D)'
-              : 'STH-SOPR',
+            ? onchainFlows.mvrv.isDelayedFreeTier || onchainFlows.mvrv.lagDays >= 3
+              ? `MVRV (◷${onchainFlows.mvrv.lagDays || 7}D)`
+              : onchainFlows.mvrv.isEntityAdjusted
+                ? 'ENTITY MVRV'
+                : 'NET MVRV'
+            : sth.isProxy
+              ? 'STH-SOPR (PROXY)'
+              : sth.isDelayedFreeTier || sth.lagDays >= 3
+                ? `STH-SOPR (◷${sth.lagDays || 7}D)`
+                : 'STH-SOPR',
       }
     );
 
@@ -1288,35 +1298,40 @@ export class BtcPanelsRenderer {
     const hashH = Math.max(84, topH - gaugesH - gap);
     const gHalfW = Math.floor((rightW - gap) * 0.5);
 
+    const mvrv = onchainFlows.mvrv;
+    const mvrvDate = mvrv.asOfDate || mvrv.asOfDateStr;
+    const mvrvDelayed = mvrv.isDelayedFreeTier || mvrv.lagDays >= 3;
     const mvrvFresh = formatFreshnessBadge(
-      onchainFlows.mvrv.isDelayedFreeTier ? 'DELAYED_7D' : 'DAILY',
-      onchainFlows.mvrv.asOfDateStr,
+      mvrvDelayed ? 'DELAYED_7D' : 'DAILY',
+      mvrvDate,
       onchainFlows.lastUpdatedMs,
       {
-        isDelayedFreeTier: onchainFlows.mvrv.isDelayedFreeTier,
-        lagDays: onchainFlows.mvrv.lagDays,
+        isDelayedFreeTier: mvrvDelayed,
+        lagDays: mvrv.lagDays,
       }
     );
-    const mvrvVal = safeNum(onchainFlows.mvrv.value, 1.5);
-    const mvrvCol = onchainFlows.mvrv.isDeepValueAlert
+    const mvrvVal = safeNum(mvrv.value, 1.5);
+    const mvrvCol = mvrv.isDeepValueAlert
       ? THEME.ACCENT_CYAN
-      : onchainFlows.mvrv.isTopAlert
+      : mvrv.isTopAlert
         ? THEME.ALERT_RED_TEXT
         : THEME.TEXT_PRIMARY;
+    const mvrvSourceShort = mvrv.isEntityAdjusted ? 'ENTITY-ADJ' : 'NET MVRV';
     const mvrvInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX, y: rect.y, width: gHalfW, height: gaugesH },
       {
         title: 'MVRV RATIO',
+        subtitle: mvrvSourceShort,
         badgeText: mvrvFresh.text,
-        badgeTone: onchainFlows.mvrv.isTopAlert ? 'red' : mvrvFresh.tone,
+        badgeTone: mvrv.isTopAlert ? 'red' : mvrvFresh.tone,
         accentColor: mvrvCol,
         timeSec,
         ...this.helpOpts('t3_mvrv', hoverEnabled, params.hoveredButtonId),
       }
     );
     drawAvionicsArcGauge(ctx, mvrvInner, {
-      label: onchainFlows.mvrv.zone,
+      label: `${mvrvSourceShort} · ${mvrv.zone}`,
       valueText: `${mvrvVal.toFixed(2)}x`,
       subText:
         mvrvVal < 1.0
@@ -1336,21 +1351,24 @@ export class BtcPanelsRenderer {
     });
 
     const lth = onchainFlows.lthNetPosition30d;
-    const lthFresh = formatFreshnessBadge(
-      lth.isDelayedFreeTier ? 'DELAYED_7D' : 'DAILY',
-      lth.asOfDateStr,
-      onchainFlows.lastUpdatedMs,
-      {
-        isDelayedFreeTier: lth.isDelayedFreeTier,
-        lagDays: lth.lagDays,
-      }
-    );
+    const lthDate = lth.asOfDate || lth.asOfDateStr;
+    const lthDelayed = !lth.isProxy && (lth.isDelayedFreeTier || lth.lagDays >= 3);
+    const lthDateShort = lthDate && lthDate.length >= 10 ? formatShortIsoDate(lthDate) : '';
+    const lthFresh: FreshnessBadge = lthDelayed
+      ? {
+          text: lthDateShort
+            ? `◷ ${lth.lagDays || 7}D LAG (${lthDateShort})`
+            : `◷ ${lth.lagDays || 7}D LAG`,
+          tone: 'amber',
+        }
+      : formatFreshnessBadge('DAILY', lthDate, onchainFlows.lastUpdatedMs);
     const lthBtc = lth.btcChange30d;
     const lthInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX + gHalfW + gap, y: rect.y, width: rightW - gHalfW - gap, height: gaugesH },
       {
-        title: 'LTH 30D NET POS',
+        title: lth.isProxy ? 'COLD STORAGE 30D' : 'LTH 30D NET POS',
+        subtitle: lth.isProxy ? 'LTH PROXY' : '>155D COHORT',
         badgeText: lthFresh.text,
         badgeTone: lthFresh.tone,
         accentColor:
@@ -1370,7 +1388,7 @@ export class BtcPanelsRenderer {
           ? `${lthBtc >= 0 ? '+' : ''}${Math.round(lthBtc / 1000)}K BTC`
           : formatBtcAmount(lthBtc, true);
     drawCenterZeroNeedleDial(ctx, lthInner, {
-      title: 'LTH 30D CHANGE',
+      title: lth.isProxy ? 'LTH PROXY · 30D Δ' : 'LTH 30D CHANGE',
       value: safeNum(lthBtc, 0),
       maxAbs: 250_000,
       valueText: lthCompactText,

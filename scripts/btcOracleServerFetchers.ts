@@ -960,10 +960,17 @@ export async function fetchOnChainFlowsSnapshotFile(
     etfAsOf = existing.etfFlows.asOfDate;
   }
 
-  // 3. On-Chain Valuation Series (Paid Glassnode/CryptoQuant -> BGeometrics -> CoinMetrics Proxy)
+  // 3. On-Chain Valuation Series (Paid Glassnode/CryptoQuant -> Free BGeometrics STH + CoinMetrics T-1 MVRV/Cold-Storage)
+  const cmDerived = deriveCoinMetricsOnChainProxy(cmRows);
+
   let onchainSource = 'COINMETRICS_PROXY';
   let onchainTier: 'FREE' | 'PAID_KEY' = 'FREE';
   let isDelayedFreeTier = false;
+  let mvrvIsEntityAdjusted = false;
+  let sthIsProxy = true;
+  let lthSource = 'COINMETRICS_COLD_STORAGE_PROXY';
+  let lthIsProxy = true;
+
   let mvrvSeries: DateValuePoint[] = [];
   let sthRpSeries: DateValuePoint[] = [];
   let sthSoprSeries: DateValuePoint[] = [];
@@ -986,6 +993,10 @@ export async function fetchOnChainFlowsSnapshotFile(
         onchainSource = 'GLASSNODE';
         onchainTier = 'PAID_KEY';
         isDelayedFreeTier = false;
+        mvrvIsEntityAdjusted = true;
+        sthIsProxy = false;
+        lthSource = 'GLASSNODE';
+        lthIsProxy = false;
       }
     } catch (err) {
       errors.push(`GLASSNODE: ${sanitizeErrorMessage(err)}`);
@@ -1005,28 +1016,37 @@ export async function fetchOnChainFlowsSnapshotFile(
         onchainSource = 'CRYPTOQUANT';
         onchainTier = 'PAID_KEY';
         isDelayedFreeTier = false;
+        mvrvIsEntityAdjusted = true;
       }
     } catch (err) {
       errors.push(`CRYPTOQUANT: ${sanitizeErrorMessage(err)}`);
     }
   }
 
-  // 3C. Free-First Tier: Try BGeometrics (gently paced, stops on 429)
-  if (mvrvSeries.length === 0 && !bgeoRateLimited) {
+  // 3C. Free-First Tier:
+  // - MVRV uses live T-1 CoinMetrics Network MVRV (`CapMVRVCur`, 6,000 req/hr, mvrvIsEntityAdjusted: false)
+  // - STH-RP & STH-SOPR query ONLY 2 BGeometrics endpoints (respecting 10 req/hr & 15 req/day free quota)
+  // - LTH 30D uses CoinMetrics Off-Exchange Cold Storage Proxy (`SplyCur - SplyExNtv`, lthIsProxy: true)
+  const hasCachedBgeoSth =
+    existing?.onchain?.source === 'BGEOMETRICS' &&
+    existing.onchain.sthRealizedPrice.length > 10 &&
+    existing.onchain.sthSopr.length > 10;
+
+  if (sthRpSeries.length === 0 && !bgeoRateLimited) {
     const bgSpecs = [
       { key: 'sthRp' as const, path: '/v1/sth-realized-price' },
       { key: 'sthSopr' as const, path: '/v1/sth-sopr' },
-      { key: 'lth' as const, path: '/v1/lth-net-position-change' },
-      { key: 'mvrv' as const, path: '/v1/mvrv' },
     ];
-    const bgResults: Partial<Record<'sthRp' | 'sthSopr' | 'lth' | 'mvrv', DateValuePoint[]>> = {};
+    const bgResults: Partial<Record<'sthRp' | 'sthSopr', DateValuePoint[]>> = {};
     for (let idx = 0; idx < bgSpecs.length; idx++) {
       if (idx > 0) await sleepMs(650);
       try {
         const res = await fetchBGeometricsEndpoint(bgSpecs[idx].path);
         if (res.rateLimited) {
           bgeoRateLimited = true;
-          errors.push('BGEOMETRICS: 429 hourly limit reached (using fallback/cached on-chain)');
+          if (!hasCachedBgeoSth) {
+            errors.push('BGEOMETRICS: 429 quota reached (falling back to 155D STH proxy)');
+          }
           break;
         }
         bgResults[bgSpecs[idx].key] = res.points.slice(-400);
@@ -1042,44 +1062,47 @@ export async function fetchOnChainFlowsSnapshotFile(
       onchainSource = 'BGEOMETRICS';
       onchainTier = 'FREE';
       isDelayedFreeTier = true;
+      sthIsProxy = false;
       sthRpSeries = bgResults.sthRp ?? [];
       sthSoprSeries = bgResults.sthSopr ?? [];
-      lthChangeSeries = bgResults.lth ?? [];
-      mvrvSeries = bgResults.mvrv ?? [];
     }
   }
 
-  // Preserve valid cached BGeometrics series if BGeometrics was rate-limited on this run
-  if (
-    sthRpSeries.length === 0 &&
-    existing?.onchain?.source === 'BGEOMETRICS' &&
-    existing.onchain.sthRealizedPrice.length > 0
-  ) {
-    onchainSource = existing.onchain.source;
+  // Cleanly preserve valid cached BGeometrics STH cohort series when 429-limited (keeps true sthAsOfDate & 7D lag)
+  if (sthRpSeries.length === 0 && hasCachedBgeoSth && existing) {
+    onchainSource = 'BGEOMETRICS';
     onchainTier = existing.onchain.tier;
-    isDelayedFreeTier = existing.onchain.isDelayedFreeTier;
-    mvrvSeries = existing.onchain.mvrv;
+    isDelayedFreeTier = true;
+    sthIsProxy = false;
     sthRpSeries = existing.onchain.sthRealizedPrice;
     sthSoprSeries = existing.onchain.sthSopr;
-    lthChangeSeries = existing.onchain.lthNetPositionChange30d;
   }
 
-  // Fill any missing on-chain series with transparent CoinMetrics T-1 live + 155D proxy
-  const cmDerived = deriveCoinMetricsOnChainProxy(cmRows);
-  if (mvrvSeries.length === 0) mvrvSeries = cmDerived.mvrv;
+  // Fill MVRV, LTH Cold-Storage Proxy, and fallback 155D STH proxy from CoinMetrics T-1
+  if (mvrvSeries.length === 0) {
+    mvrvSeries = cmDerived.mvrv;
+    mvrvIsEntityAdjusted = false;
+  }
   if (sthRpSeries.length === 0) {
     sthRpSeries = cmDerived.sthRealizedPrice;
     onchainSource = 'COINMETRICS_PROXY';
     isDelayedFreeTier = false;
+    sthIsProxy = true;
   }
-  if (sthSoprSeries.length === 0) sthSoprSeries = cmDerived.sthSopr;
-  if (lthChangeSeries.length === 0) lthChangeSeries = cmDerived.lthNetPositionChange30d;
+  if (sthSoprSeries.length === 0) {
+    sthSoprSeries = cmDerived.sthSopr;
+  }
+  if (lthChangeSeries.length === 0) {
+    lthChangeSeries = cmDerived.lthNetPositionChange30d;
+    lthSource = 'COINMETRICS_COLD_STORAGE_PROXY';
+    lthIsProxy = true;
+  }
 
-  const latestOnChainDate =
-    sthRpSeries[sthRpSeries.length - 1]?.date ??
-    mvrvSeries[mvrvSeries.length - 1]?.date ??
-    cmDerived.asOfDate;
-  const lagDays = computeLagDays(latestOnChainDate);
+  const mvrvAsOfDate = mvrvSeries[mvrvSeries.length - 1]?.date ?? cmDerived.asOfDate;
+  const sthAsOfDate = sthRpSeries[sthRpSeries.length - 1]?.date ?? cmDerived.asOfDate;
+  const lthAsOfDate = lthChangeSeries[lthChangeSeries.length - 1]?.date ?? cmDerived.asOfDate;
+  const latestOnChainDate = sthAsOfDate;
+  const lagDays = computeLagDays(sthAsOfDate);
 
   const oiHistoryDaily =
     oiHistoryRes.length > 0 ? oiHistoryRes : existing?.oiHistoryDaily ?? [];
@@ -1101,6 +1124,13 @@ export async function fetchOnChainFlowsSnapshotFile(
       isDelayedFreeTier,
       lagDays,
       asOfDate: latestOnChainDate,
+      mvrvIsEntityAdjusted,
+      mvrvAsOfDate,
+      sthIsProxy,
+      sthAsOfDate,
+      lthSource,
+      lthIsProxy,
+      lthAsOfDate,
       mvrv: mvrvSeries,
       sthRealizedPrice: sthRpSeries,
       sthSopr: sthSoprSeries,

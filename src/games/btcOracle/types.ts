@@ -234,11 +234,18 @@ export interface OnChainFlowsSnapshotFile {
     daily: EtfFlowDailyPoint[]; // chronological, >= 30 trading days
   };
   onchain: {
-    source: string; // 'BGEOMETRICS' | 'GLASSNODE' | 'CRYPTOQUANT'
+    source: string; // 'BGEOMETRICS' | 'COINMETRICS_PROXY' | 'GLASSNODE' | 'CRYPTOQUANT'
     tier: 'FREE' | 'PAID_KEY';
     isDelayedFreeTier: boolean;
     lagDays: number;
     asOfDate: string;
+    mvrvIsEntityAdjusted?: boolean;
+    mvrvAsOfDate?: string;
+    sthIsProxy?: boolean;
+    sthAsOfDate?: string;
+    lthSource?: string;
+    lthIsProxy?: boolean;
+    lthAsOfDate?: string;
     mvrv: DateValuePoint[];
     sthRealizedPrice: DateValuePoint[];
     sthSopr: DateValuePoint[];
@@ -617,10 +624,14 @@ export interface OnChainFlowsSnapshot {
     zone: MvrvZone;
     isTopAlert: boolean; // > 3.0
     isDeepValueAlert: boolean; // < 1.0
+    /** True only when backed by paid entity-adjusted provider (e.g. Glassnode); false for free Network MVRV */
+    isEntityAdjusted: boolean;
     source: string;
+    sourceLabel: string;
     tier: 'FREE' | 'PAID_KEY';
     isDelayedFreeTier: boolean;
     lagDays: number;
+    asOfDate: string;
     asOfDateStr: string;
     history: DateValuePoint[];
   };
@@ -636,9 +647,11 @@ export interface OnChainFlowsSnapshot {
     /** Dip-buy flag: spot testing STH-RP (within ±4%) as STH-SOPR resets near 1.0 (0.94..1.04) */
     dipBuySignal: boolean;
     source: string;
+    sourceLabel: string;
     isProxy: boolean;
     isDelayedFreeTier: boolean;
     lagDays: number;
+    asOfDate: string;
     asOfDateStr: string;
     rpHistory: DateValuePoint[];
     soprHistory: DateValuePoint[];
@@ -647,8 +660,12 @@ export interface OnChainFlowsSnapshot {
     btcChange30d: number | null;
     stance: 'ACCUMULATING' | 'DISTRIBUTING' | 'NEUTRAL' | 'UNAVAILABLE';
     source: string;
+    sourceLabel: string;
+    /** True when using CoinMetrics Off-Exchange Cold Storage 30D proxy instead of >155D UTXO LTH cohort */
+    isProxy: boolean;
     isDelayedFreeTier: boolean;
     lagDays: number;
+    asOfDate: string;
     asOfDateStr: string;
     history: DateValuePoint[];
   };

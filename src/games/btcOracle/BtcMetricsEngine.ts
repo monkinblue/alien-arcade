@@ -1429,6 +1429,11 @@ export function computeOnChainFlowsSnapshot(params: {
 
   const now = Date.now();
   const todayStr = formatDateUtc(Math.floor(now / 1000));
+  const todayUtcMidnightMs = dateStrToMs(todayStr);
+  const utcCalendarDaysAgo = (dateStr: string): number =>
+    dateStr.length === 10
+      ? Math.max(0, Math.round((todayUtcMidnightMs - dateStrToMs(dateStr)) / DAY_MS))
+      : 0;
   const latestCandle = history[history.length - 1];
   const price = livePrice > 0 ? livePrice : latestCandle?.close ?? 65_000;
 
@@ -1438,7 +1443,7 @@ export function computeOnChainFlowsSnapshot(params: {
     btcCloseByDate.set(history[i].dateStr, history[i].close);
   }
 
-  // 1. MVRV (Prefer Paid Glassnode -> CoinMetrics Live T-1 -> BGeometrics 7D lag)
+  // 1. MVRV (Prefer Paid Entity-Adjusted -> CoinMetrics Live T-1 Network MVRV -> BGeometrics 7D lag)
   const snapOnchain = snapshot?.onchain ?? null;
   const hasPaidMvrv =
     snapOnchain !== null &&
@@ -1446,6 +1451,8 @@ export function computeOnChainFlowsSnapshot(params: {
     snapOnchain.mvrv.length > 0;
   let mvrvVal = 1.5;
   let mvrvSource = 'SYNCING...';
+  let mvrvSourceLabel = 'SYNCING...';
+  let mvrvIsEntityAdjusted = false;
   let mvrvTier: 'FREE' | 'PAID_KEY' = 'FREE';
   let mvrvDelayed = false;
   let mvrvLagDays = 0;
@@ -1455,18 +1462,22 @@ export function computeOnChainFlowsSnapshot(params: {
   if (hasPaidMvrv && snapOnchain) {
     mvrvHistory = snapOnchain.mvrv;
     mvrvVal = mvrvHistory[mvrvHistory.length - 1].value;
-    mvrvSource = `${snapOnchain.source} (ENTITY-ADJ)`;
+    mvrvIsEntityAdjusted = snapOnchain.mvrvIsEntityAdjusted ?? true;
+    mvrvSource = `${snapOnchain.source} (${mvrvIsEntityAdjusted ? 'ENTITY-ADJ' : 'NET MVRV'})`;
+    mvrvSourceLabel = mvrvIsEntityAdjusted ? 'ENTITY-ADJ' : 'NET MVRV';
     mvrvTier = 'PAID_KEY';
     mvrvDelayed = false;
     mvrvLagDays = 0;
-    mvrvAsOf = mvrvHistory[mvrvHistory.length - 1].date;
+    mvrvAsOf = snapOnchain.mvrvAsOfDate || mvrvHistory[mvrvHistory.length - 1].date;
   } else if (coinMetricsMvrv && coinMetricsMvrv.mvrvHistory.length > 0) {
     mvrvHistory = coinMetricsMvrv.mvrvHistory;
-    // Live-adjust latest CoinMetrics T-1 MVRV by spot / T-1 close ratio so it breathes with live price!
+    // Live-adjust latest CoinMetrics T-1 Network MVRV by spot / T-1 close ratio so it breathes with live price!
     const cmLast = mvrvHistory[mvrvHistory.length - 1];
     const refClose = btcCloseByDate.get(cmLast.date) ?? latestCandle?.close ?? price;
     mvrvVal = refClose > 0 ? cmLast.value * (price / refClose) : cmLast.value;
-    mvrvSource = 'COINMETRICS MVRV (T-1)';
+    mvrvIsEntityAdjusted = false;
+    mvrvSource = 'COINMETRICS NET MVRV (T-1)';
+    mvrvSourceLabel = 'NET MVRV';
     mvrvTier = 'FREE';
     mvrvDelayed = false;
     mvrvLagDays = 1;
@@ -1474,15 +1485,25 @@ export function computeOnChainFlowsSnapshot(params: {
   } else if (snapOnchain && snapOnchain.mvrv.length > 0) {
     mvrvHistory = snapOnchain.mvrv;
     mvrvVal = mvrvHistory[mvrvHistory.length - 1].value;
-    mvrvSource = snapOnchain.isDelayedFreeTier
-      ? `${snapOnchain.source} (${snapOnchain.lagDays}D LAG)`
-      : snapOnchain.source;
-    mvrvDelayed = snapOnchain.isDelayedFreeTier;
-    mvrvLagDays = snapOnchain.lagDays;
-    mvrvAsOf = mvrvHistory[mvrvHistory.length - 1].date;
+    mvrvIsEntityAdjusted = Boolean(snapOnchain.mvrvIsEntityAdjusted);
+    mvrvAsOf = snapOnchain.mvrvAsOfDate || mvrvHistory[mvrvHistory.length - 1].date;
+    const hasValidMvrvDate = mvrvAsOf.length === 10;
+    const computedLag = hasValidMvrvDate
+      ? utcCalendarDaysAgo(mvrvAsOf)
+      : snapOnchain.lagDays ?? 0;
+    mvrvLagDays = computedLag;
+    mvrvDelayed = hasValidMvrvDate
+      ? computedLag >= 3
+      : Boolean(snapOnchain.isDelayedFreeTier) || mvrvLagDays >= 3;
+    mvrvSource = mvrvDelayed
+      ? `${snapOnchain.source} (${mvrvLagDays}D LAG)`
+      : mvrvIsEntityAdjusted
+        ? `${snapOnchain.source} (ENTITY-ADJ)`
+        : `NET MVRV (T-${Math.max(1, mvrvLagDays)})`;
+    mvrvSourceLabel = mvrvIsEntityAdjusted ? 'ENTITY-ADJ' : 'NET MVRV';
   }
 
-  // 2. STH Realized Price & STH-SOPR
+  // 2. STH Realized Price & STH-SOPR (preserve honest proxy vs BGeometrics 7D lag & exact asOfDate!)
   const liveProxyPrice = latestCandle?.sth155d ?? price;
   const snapSthRp = snapOnchain?.sthRealizedPrice ?? [];
   const snapSthSopr = snapOnchain?.sthSopr ?? [];
@@ -1498,13 +1519,32 @@ export function computeOnChainFlowsSnapshot(params: {
     sthDistPct <= 4.0 &&
     (sthSoprVal === null || (sthSoprVal >= 0.94 && sthSoprVal <= 1.04));
 
-  const sthSource = hasExternalSthRp && snapOnchain
-    ? snapOnchain.isDelayedFreeTier
-      ? `${snapOnchain.source} (${snapOnchain.lagDays}D LAG) + 155D PROXY`
-      : snapOnchain.source
-    : '155D STH PROXY (LIVE)';
+  const sthIsProxy =
+    !hasExternalSthRp ||
+    Boolean(snapOnchain?.sthIsProxy) ||
+    (snapOnchain !== null &&
+      snapOnchain.sthIsProxy === undefined &&
+      snapOnchain.source.toUpperCase().includes('PROXY'));
+  const sthAsOf = hasExternalSthRp
+    ? snapOnchain?.sthAsOfDate || snapSthRp[snapSthRp.length - 1].date
+    : latestCandle?.dateStr ?? todayStr;
+  const sthAgeDays = utcCalendarDaysAgo(sthAsOf);
+  const sthLagDays = sthIsProxy
+    ? 0
+    : Math.max(snapOnchain?.lagDays ?? 0, sthAgeDays >= 3 ? sthAgeDays : 0);
+  const sthDelayed = !sthIsProxy && (Boolean(snapOnchain?.isDelayedFreeTier) || sthLagDays >= 3);
+  const sthSourceLabel = sthIsProxy
+    ? '155D PROXY'
+    : sthDelayed
+      ? `BGEOMETRICS (${sthLagDays}D LAG)`
+      : snapOnchain?.source ?? '155D PROXY';
+  const sthSource = sthIsProxy
+    ? '155D STH PROXY (LIVE)'
+    : sthDelayed && snapOnchain
+      ? `${snapOnchain.source} (${sthLagDays}D LAG)`
+      : snapOnchain?.source ?? '155D STH PROXY (LIVE)';
 
-  // 3. LTH 30D Net Position Change
+  // 3. LTH 30D Net Position Change (honestly distinguish true >155D LTH vs Cold Storage proxy!)
   const lthHist = snapOnchain?.lthNetPositionChange30d ?? [];
   const lthLatest = lthHist.length > 0 ? lthHist[lthHist.length - 1] : null;
   const lthChange = lthLatest ? lthLatest.value : null;
@@ -1516,6 +1556,34 @@ export function computeOnChainFlowsSnapshot(params: {
         : lthChange < -15_000
           ? 'DISTRIBUTING'
           : 'NEUTRAL';
+
+  const rawLthSource = snapOnchain?.lthSource || snapOnchain?.source || '';
+  const lthIsProxy =
+    snapOnchain?.lthIsProxy !== undefined
+      ? Boolean(snapOnchain.lthIsProxy)
+      : rawLthSource.toUpperCase().includes('PROXY') ||
+        rawLthSource.toUpperCase().includes('COLD_STORAGE') ||
+        (snapOnchain?.tier === 'FREE' && !rawLthSource.toUpperCase().includes('BGEOMETRICS_LTH'));
+  const lthAsOf = snapOnchain?.lthAsOfDate || lthLatest?.date || todayStr;
+  const lthAgeDays = lthLatest ? utcCalendarDaysAgo(lthAsOf) : 0;
+  const lthLagDays = lthIsProxy
+    ? Math.min(1, lthAgeDays)
+    : Math.max(snapOnchain?.lagDays ?? 0, lthAgeDays >= 3 ? lthAgeDays : 0);
+  const lthDelayed = !lthIsProxy && (Boolean(snapOnchain?.isDelayedFreeTier) || lthLagDays >= 3);
+  const lthSourceLabel = !lthLatest
+    ? 'SYNCING'
+    : lthIsProxy
+      ? 'COLD STORAGE PROXY'
+      : lthDelayed
+        ? `BGEOMETRICS LTH (${lthLagDays}D LAG)`
+        : rawLthSource || 'ON-CHAIN LTH';
+  const lthSource = !lthLatest
+    ? 'REQUIRES ONCHAIN FEED'
+    : lthIsProxy
+      ? 'COINMETRICS COLD STORAGE (LTH PROXY)'
+      : lthDelayed
+        ? `${rawLthSource || 'BGEOMETRICS'} (${lthLagDays}D LAG)`
+        : rawLthSource || 'ON-CHAIN LTH';
 
   // 4. 5 US-Trading-Day Rolling Spot BTC ETF Net Flows vs ~450 BTC/day Mined Issuance
   const rawEtf = snapshot?.etfFlows?.daily ?? [];
@@ -1579,10 +1647,13 @@ export function computeOnChainFlowsSnapshot(params: {
       zone: getMvrvZone(mvrvVal),
       isTopAlert: mvrvVal > 3.0,
       isDeepValueAlert: mvrvVal < 1.0,
+      isEntityAdjusted: mvrvIsEntityAdjusted,
       source: mvrvSource,
+      sourceLabel: mvrvSourceLabel,
       tier: mvrvTier,
       isDelayedFreeTier: mvrvDelayed,
       lagDays: mvrvLagDays,
+      asOfDate: mvrvAsOf,
       asOfDateStr: mvrvAsOf,
       history: mvrvHistory.slice(-365),
     },
@@ -1594,27 +1665,25 @@ export function computeOnChainFlowsSnapshot(params: {
       distancePct: sthDistPct,
       dipBuySignal: sthDipBuySignal,
       source: sthSource,
-      isProxy: !hasExternalSthRp,
-      isDelayedFreeTier: Boolean(hasExternalSthRp && snapOnchain?.isDelayedFreeTier),
-      lagDays: hasExternalSthRp && snapOnchain ? snapOnchain.lagDays : 0,
-      asOfDateStr: hasExternalSthRp
-        ? snapSthRp[snapSthRp.length - 1].date
-        : latestCandle?.dateStr ?? todayStr,
+      sourceLabel: sthSourceLabel,
+      isProxy: sthIsProxy,
+      isDelayedFreeTier: sthDelayed,
+      lagDays: sthLagDays,
+      asOfDate: sthAsOf,
+      asOfDateStr: sthAsOf,
       rpHistory: snapSthRp.slice(-365),
       soprHistory: snapSthSopr.slice(-365),
     },
     lthNetPosition30d: {
       btcChange30d: lthChange,
       stance: lthStance,
-      source:
-        lthLatest && snapOnchain
-          ? snapOnchain.isDelayedFreeTier
-            ? `${snapOnchain.source} (${snapOnchain.lagDays}D LAG)`
-            : snapOnchain.source
-          : 'REQUIRES ONCHAIN FEED',
-      isDelayedFreeTier: Boolean(snapOnchain?.isDelayedFreeTier),
-      lagDays: snapOnchain?.lagDays ?? 0,
-      asOfDateStr: lthLatest?.date ?? todayStr,
+      source: lthSource,
+      sourceLabel: lthSourceLabel,
+      isProxy: lthIsProxy,
+      isDelayedFreeTier: lthDelayed,
+      lagDays: lthLagDays,
+      asOfDate: lthAsOf,
+      asOfDateStr: lthAsOf,
       history: lthHist.slice(-180),
     },
     etfFlows: {

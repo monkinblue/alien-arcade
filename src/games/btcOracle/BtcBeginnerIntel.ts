@@ -387,7 +387,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
     title: 'AGGREGATED OI / BTC MCAP',
     nickname: 'HOW MUCH BORROWED MONEY IS IN THE ROOM',
     whatItIs:
-      'Total dollar value of active Bitcoin futures contracts (Open Interest) divided by Bitcoin\'s total Market Cap, plus 7-day and 30-day wipeout tracking.',
+      'Total dollar value of active Bitcoin futures contracts (Open Interest) across a 5-venue CORS-accessible subset (Hyperliquid, Gate, Bitget, OKX, Deribit — excluding US geo-blocked Binance & Bybit), divided by Bitcoin\'s Market Cap, plus 7D/30D wipeout tracking.',
     whyItMatters:
       'Rising Open Interest with high funding acts like dry firewood — any spark causes a liquidation cascade. A sudden >=15% OI wipeout clears weak leverage and resets the market.',
     keyLevels: [
@@ -402,7 +402,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
         return {
           badge: 'SYNCING OI',
           tone: 'neutral',
-          readingNow: 'Aggregating live Open Interest across perpetual futures venues.',
+          readingNow: 'Aggregating live Open Interest across the 5-venue perpetual futures subset.',
           bullishFlip: 'A >=15% leverage wipeout with negative funding clears weak hands for healthier climbs.',
         };
       }
@@ -411,10 +411,11 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
         (okNum(d.oiChange7dPct) && d.oiChange7dPct <= -15);
       const tone: IntelTone = d.crowdedLeverageFlag ? 'bear' : wipeout ? 'bull' : 'neutral';
       const idx = d.crowdedLeverageFlag ? 3 : wipeout ? 0 : d.oiToMcapPct < 1.0 ? 1 : 2;
+      const venueCount = d.venues.length || 5;
       return {
-        badge: `${fmtBillions(d.aggregatedOiUsd / 1e9)} · ${d.oiToMcapPct.toFixed(2)}% MCAP`,
+        badge: `${fmtBillions(d.aggregatedOiUsd / 1e9)} (${venueCount}-VENUE) · ${d.oiToMcapPct.toFixed(2)}% MCAP`,
         tone,
-        readingNow: `Active tracked futures total ${fmtBillions(d.aggregatedOiUsd / 1e9)} (${d.oiToMcapPct.toFixed(2)}% of BTC market cap), down ${okNum(d.oiDrawdown30dPct) ? `${Math.abs(d.oiDrawdown30dPct).toFixed(1)}%` : '--'} from its 30-day peak.`,
+        readingNow: `Our ${venueCount}-venue CORS subset (excluding geo-blocked Binance/Bybit) tracks ${fmtBillions(d.aggregatedOiUsd / 1e9)} of active futures (${d.oiToMcapPct.toFixed(2)}% of BTC market cap), down ${okNum(d.oiDrawdown30dPct) ? `${Math.abs(d.oiDrawdown30dPct).toFixed(1)}%` : '--'} from its 30-day peak.`,
         bullishFlip:
           wipeout
             ? 'Excess leverage has already been flushed out — spot buying now has much less liquidation overhang.'
@@ -515,7 +516,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
     title: 'STH REALIZED PRICE & STH-SOPR',
     nickname: 'RECENT BUYERS\' BREAKEVEN LINE',
     whatItIs:
-      'Short-Term Holder Realized Price (STH-RP) is the average price paid by buyers from the past ~5 months. STH-SOPR measures whether those recent buyers are selling at a profit (>1.0) or a loss (<1.0).',
+      'Short-Term Holder Realized Price (STH-RP) is the average cost basis of buyers from the past ~5 months, while STH-SOPR tracks whether they sell at a profit (>1.0) or loss (<1.0). Free mode uses BGeometrics (7-day free-tier lag) or falls back to a live 155-day cost-basis proxy.',
     whyItMatters:
       'In bull markets, dips down to recent buyers\' breakeven line (STH-RP) with STH-SOPR resetting near 1.0 are classic dip-buying zones. When spot stays far below STH-RP, recent buyers are underwater and often sell bounces.',
     keyLevels: [
@@ -529,10 +530,15 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
       const soprStr = okNum(sth.sopr) ? sth.sopr.toFixed(3) : '--';
       const idx = sth.dipBuySignal ? 0 : sth.distancePct > 4 ? 1 : okNum(sth.sopr) && sth.sopr < 0.95 ? 2 : 3;
       const tone: IntelTone = sth.dipBuySignal || sth.distancePct > 4 ? 'bull' : sth.distancePct < -10 ? 'bear' : 'caution';
+      const sourceNote = sth.isProxy
+        ? `Source: live 155D cost-basis proxy (${sth.asOfDate}).`
+        : sth.isDelayedFreeTier
+          ? `Source: BGeometrics free tier (${sth.lagDays}D lag, data as of ${sth.asOfDate}; live 155D proxy is ${fmtUsd(sth.liveProxyPrice)}).`
+          : `Source: ${sth.sourceLabel} (as of ${sth.asOfDate}).`;
       return {
         badge: sth.dipBuySignal ? 'STH DIP-BUY TEST' : `STH-RP ${fmtUsd(sth.realizedPrice)}`,
         tone,
-        readingNow: `Recent buyers\' average cost is ~${fmtUsd(sth.realizedPrice)} (${fmtPct(sth.distancePct)} from spot), with STH-SOPR at ${soprStr}. ${sth.distancePct < -5 ? 'Recent buyers are underwater on average.' : sth.dipBuySignal ? 'Spot is testing breakeven right as profit-taking cools!' : 'Recent buyers sit comfortably in profit.'}`,
+        readingNow: `Recent buyers\' average cost is ~${fmtUsd(sth.realizedPrice)} (${fmtPct(sth.distancePct)} from spot), with STH-SOPR at ${soprStr}. ${sth.distancePct < -5 ? 'Recent buyers are underwater on average.' : sth.dipBuySignal ? 'Spot is testing breakeven right as profit-taking cools!' : 'Recent buyers sit comfortably in profit.'} ${sourceNote}`,
         bullishFlip: `Reclaiming ${fmtUsd(sth.realizedPrice)} and pushing STH-SOPR back above 1.00 confirms recent buyers are back in profit and holding.`,
         activeLevelIndex: idx,
       };
@@ -545,7 +551,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
     title: 'MVRV VALUATION RATIO',
     nickname: 'HOW MUCH PROFIT THE AVERAGE HOLDER HAS',
     whatItIs:
-      'Compares Bitcoin\'s current Market Value against its "Realized Value" — the aggregate price every coin on the blockchain last moved at.',
+      'Compares Bitcoin\'s current Market Value against its "Realized Value" — the aggregate price every coin on the blockchain last moved at. Free mode tracks Network MVRV (CoinMetrics T-1, not entity-adjusted); paid Glassnode unlocks Entity-Adjusted MVRV.',
     whyItMatters:
       'An MVRV of 2.0 means the average Bitcoin holder sits on a 2x gain. Below 1.0 means the entire network is underwater on average — historically rare deep-value buying zones. Above 3.0 signals cycle-top profit-taking risk.',
     keyLevels: [
@@ -559,10 +565,13 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
       const m = state.onchainFlows.mvrv;
       const idx = m.value < 1 ? 0 : m.value < 1.5 ? 1 : m.value < 2.4 ? 2 : m.value <= 3 ? 3 : 4;
       const tone: IntelTone = idx <= 1 ? 'bull' : idx === 2 ? 'neutral' : idx === 3 ? 'caution' : 'bear';
+      const mvrvKind = m.isEntityAdjusted
+        ? `Entity-Adjusted MVRV (${m.source}, as of ${m.asOfDate})`
+        : `free Network MVRV (${m.source}, as of ${m.asOfDate} — not entity-adjusted)`;
       return {
-        badge: `${m.value.toFixed(2)}x · ${m.zone}`,
+        badge: `${m.value.toFixed(2)}x · ${m.sourceLabel}`,
         tone,
-        readingNow: `MVRV is ${m.value.toFixed(2)} (${m.zone}, via ${m.source}). ${m.value < 1 ? 'The average coin on the network is below its last on-chain purchase price — historically rare deep value!' : m.value > 3 ? 'Average holders are sitting on huge gains, creating top risk.' : 'Network unrealized profits sit at moderate levels.'}`,
+        readingNow: `MVRV is ${m.value.toFixed(2)} (${m.zone}) using ${mvrvKind}. ${m.value < 1 ? 'The average coin on the network is below its last on-chain purchase price — historically rare deep value!' : m.value > 3 ? 'Average holders are sitting on huge gains, creating top risk.' : 'Network unrealized profits sit at moderate levels.'}`,
         bullishFlip:
           m.value < 1.0
             ? 'MVRV below 1.0 already flags deep historical value — a rebound back above 1.00 signals the recovery has started.'
@@ -578,7 +587,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
     title: 'LTH 30D NET POSITION CHANGE',
     nickname: 'ARE VETERAN HOLDERS BUYING OR SELLING?',
     whatItIs:
-      'Tracks how many coins Long-Term Holders (strong hands who hold coins past 155 days, or off-exchange cold storage) added or sold over the last 30 days.',
+      'Tracks 30-day net accumulation or distribution by strong hands. Paid feeds track exact >155-day UTXO Long-Term Holders; free mode transparently uses CoinMetrics Off-Exchange Cold Storage 30D net flow (circulating minus exchange supply, T-1) as a smart-money proxy.',
     whyItMatters:
       'Veteran holders are Bitcoin\'s "smart money": they quietly accumulate during fear and sell into retail euphoria. Heavy positive accumulation shrinks the supply available on exchanges.',
     keyLevels: [
@@ -592,17 +601,24 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
         return {
           badge: 'SYNCING LTH',
           tone: 'neutral',
-          readingNow: 'Awaiting 30-day Long-Term Holder net position data from the on-chain feed.',
+          readingNow: 'Awaiting 30-day holder/cold-storage net position data from the on-chain feed.',
           bullishFlip: 'Positive 30-day accumulation (> +15K BTC) tightens liquid supply.',
         };
       }
       const val = lth.btcChange30d;
       const idx = val > 15_000 ? 0 : val < -15_000 ? 2 : 1;
       const tone: IntelTone = idx === 0 ? 'bull' : idx === 1 ? 'neutral' : 'caution';
+      const provenanceLead = lth.isProxy
+        ? `Free-tier proxy (CoinMetrics Off-Exchange Cold Storage, T-1 as of ${lth.asOfDate}, not exact >155D UTXO age): ${fmtBtc(val, true)} net flow over 30 days (${lth.stance}).`
+        : lth.isDelayedFreeTier
+          ? `BGeometrics >155D Long-Term Holders shifted ${fmtBtc(val, true)} over 30 days (${lth.stance}, ${lth.lagDays}D free lag as of ${lth.asOfDate}).`
+          : `On-chain >155D Long-Term Holders shifted ${fmtBtc(val, true)} over 30 days (${lth.stance}, as of ${lth.asOfDate}).`;
       return {
-        badge: `${fmtBtc(val, true)} · ${lth.stance}`,
+        badge: lth.isProxy
+          ? `${fmtBtc(val, true)} · COLD STORAGE PROXY`
+          : `${fmtBtc(val, true)} · ${lth.stance}`,
         tone,
-        readingNow: `Veteran holders shifted ${fmtBtc(val, true)} over the past 30 days (${lth.stance}). ${val > 15_000 ? 'Strong hands are absorbing coins into cold storage despite weak price action.' : val < -15_000 ? 'Long-term holders are distributing coins into the market.' : 'Holders are mostly sitting tight.'}`,
+        readingNow: `${provenanceLead} ${val > 15_000 ? 'Strong hands are absorbing coins into cold storage despite weak price action.' : val < -15_000 ? 'Coins are rotating back into liquid supply.' : 'Holders are mostly sitting tight.'}`,
         bullishFlip:
           'Sustained positive accumulation (> +15K BTC/30d) starves exchanges of coins so new demand moves price faster.',
         activeLevelIndex: idx,
@@ -648,7 +664,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
     title: '5D SPOT BTC ETF NET FLOWS',
     nickname: 'WALL STREET DEMAND VS. NEW SUPPLY',
     whatItIs:
-      'Tracks net money flowing into or out of US Spot Bitcoin ETFs (BlackRock IBIT, Fidelity FBTC, etc.) averaged over the last 5 US market days, compared to the ~450 new BTC mined daily.',
+      'Tracks net money flowing into or out of US Spot Bitcoin ETFs (IBIT, FBTC, etc.) via Bitbo T-1 end-of-day institutional tables averaged over the last 5 US market days, compared to ~450 new BTC mined daily.',
     whyItMatters:
       'Only ~450 new bitcoins are mined each day. When ETFs buy more than 2x daily new supply (>900 BTC/day), Wall Street creates a structural supply squeeze. Heavy ETF outflows drain bid support.',
     keyLevels: [
@@ -673,7 +689,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
       return {
         badge: `${mult.toFixed(1)}x ISSUANCE (${fmtBtc(etf.rolling5dNetBtc, true)} 5D)`,
         tone,
-        readingNow: `Over the last 5 US trading days, Spot ETFs saw ${fmtBtc(etf.rolling5dNetBtc, true)} (${etf.rolling5dNetUsdM >= 0 ? '+' : '-'}$${Math.abs(etf.rolling5dNetUsdM).toFixed(0)}M) — averaging ${fmtBtc(etf.avgDaily5dBtc, true)}/day vs. ~${Math.round(etf.dailyIssuanceBtc)} BTC/day mined.`,
+        readingNow: `Over the last 5 US trading days (Bitbo T-1 EOD tables through ${etf.asOfDateStr}), Spot ETFs saw ${fmtBtc(etf.rolling5dNetBtc, true)} (${etf.rolling5dNetUsdM >= 0 ? '+' : '-'}$${Math.abs(etf.rolling5dNetUsdM).toFixed(0)}M) — averaging ${fmtBtc(etf.avgDaily5dBtc, true)}/day vs. ~${Math.round(etf.dailyIssuanceBtc)} BTC/day mined.`,
         bullishFlip:
           'Watch for red outflow bars to flip green and cross above the 2x BULL line (+900 BTC/day) for sustained institutional momentum.',
         activeLevelIndex: idx,
@@ -687,7 +703,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
     title: 'COINBASE VS. OFFSHORE PREMIUM',
     nickname: 'ARE US INSTITUTIONS BIDDING HIGHER?',
     whatItIs:
-      'Compares the live Bitcoin price on Coinbase (used by US institutions, corporations, and ETF custodians) against major offshore exchanges (OKX, Bitget, Gate.io).',
+      'Compares the live Bitcoin USD price on Coinbase (used by US institutions, corporations, and ETF custodians) against a live 3-venue offshore USDT spot cluster (OKX, Bitget, Gate.io — since Binance/Bybit are US geo-blocked).',
     whyItMatters:
       'Because US institutions buy heavily on Coinbase, a sustained positive premium (> +0.05%) reveals aggressive American spot demand. A negative discount shows US sellers are leading the tape.',
     keyLevels: [
@@ -701,7 +717,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
         return {
           badge: 'SYNCING SPREAD',
           tone: 'neutral',
-          readingNow: 'Synchronizing live Coinbase USD and offshore USDT quotes.',
+          readingNow: 'Synchronizing live Coinbase USD and 3-venue offshore USDT quotes.',
           bullishFlip: 'Sustained premiums above +0.05% confirm strong US institutional spot bidding.',
         };
       }
@@ -711,7 +727,7 @@ const ALL_PANELS: readonly PanelIntelSpec[] = [
       return {
         badge: `${fmtPct(p, 3)} VS ${cb.offshoreVenueLabel}`,
         tone,
-        readingNow: `Coinbase is trading at ${fmtPct(p, 3)} vs. offshore exchanges (${fmtUsd(cb.coinbasePrice)} vs. ${fmtUsd(cb.offshorePrice)}). ${p > 0.05 ? 'US institutional buyers are bidding aggressively!' : p < -0.05 ? 'US sellers are pushing Coinbase below global prices.' : 'US and global pricing are balanced.'}`,
+        readingNow: `Coinbase USD is trading at ${fmtPct(p, 3)} vs. the 3-venue offshore USDT cluster (${cb.offshoreVenueLabel}: ${fmtUsd(cb.coinbasePrice)} vs. ${fmtUsd(cb.offshorePrice)}). ${p > 0.05 ? 'US institutional buyers are bidding aggressively!' : p < -0.05 ? 'US sellers are pushing Coinbase below global prices.' : 'US and offshore pricing are balanced.'}`,
         bullishFlip:
           'Wait for the needle to swing back right of 0% and hold above +0.05%, confirming US institutional dip-buying has returned.',
         activeLevelIndex: idx,
@@ -1262,7 +1278,7 @@ export function getTabLiveStory(tab: BtcStationId, state: BtcOracleDataState): T
         headlineTone: tone,
         headlineBadge,
         storyNow:
-          `Long-term Cowen Cycle Risk sits at ${risk.score.toFixed(3)} (${risk.zone}, fair value ${fmtUsd(risk.logFairValue)}). Across ${d.venues.length || 5} exchanges, perpetual funding is ${fmtPct(d.oiWeightedFundingAnnPct, 1)} annualized on ${fmtBillions(d.aggregatedOiUsd / 1e9)} Open Interest. ${optNote}`,
+          `Long-term Cowen Cycle Risk sits at ${risk.score.toFixed(3)} (${risk.zone}, fair value ${fmtUsd(risk.logFairValue)}). Across our ${d.venues.length || 5}-venue CORS subset, perpetual funding is ${fmtPct(d.oiWeightedFundingAnnPct, 1)} annualized on ${fmtBillions(d.aggregatedOiUsd / 1e9)} Open Interest. ${optNote}`,
         allClearChecklist: [
           'Cowen Risk stays in value territory (<0.45) without funding overheating past +25% annualized.',
           'Any short-term panic backwardation (7D IV > 30D IV) cools back into normal contango as price stabilizes.',
@@ -1300,7 +1316,7 @@ export function getTabLiveStory(tab: BtcStationId, state: BtcOracleDataState): T
         headlineTone: tone,
         headlineBadge,
         storyNow:
-          `On-chain MVRV is ${oc.mvrv.value.toFixed(2)} (${oc.mvrv.zone}) and recent buyers\' breakeven (STH-RP) sits near ${fmtUsd(oc.sth.realizedPrice)}. Meanwhile, US Spot ETFs averaged ${etf.absorptionMultiple.toFixed(1)}x daily new supply over the last 5 market days, Coinbase Premium is ${fmtPct(prem.premiumPct, 2)}, stablecoin cash changed ${fmtPct(oc.stablecoins.change30dPct, 1)} (30D), and Miner Hash Ribbons read ${hr}.`,
+          `On-chain ${oc.mvrv.isEntityAdjusted ? 'Entity-Adjusted' : 'Network'} MVRV is ${oc.mvrv.value.toFixed(2)} (${oc.mvrv.zone}) and recent buyers\' breakeven (STH-RP) sits near ${fmtUsd(oc.sth.realizedPrice)}${oc.sth.isProxy ? ' (live 155D proxy)' : oc.sth.isDelayedFreeTier ? ` (${oc.sth.lagDays}D free lag)` : ''}. Meanwhile, US Spot ETFs averaged ${etf.absorptionMultiple.toFixed(1)}x daily new supply over the last 5 market days (through ${etf.asOfDateStr}), Coinbase Premium is ${fmtPct(prem.premiumPct, 2)}, stablecoin cash changed ${fmtPct(oc.stablecoins.change30dPct, 1)} (30D), and Miner Hash Ribbons read ${hr}.`,
         allClearChecklist: [
           'US Spot ETF 5-day average turns strongly positive (> 2.0x daily 450 BTC mined supply).',
           'Coinbase Premium flips above +0.05% and 30D Stablecoin supply returns to net minting (> 0%).',
