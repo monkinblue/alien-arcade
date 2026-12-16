@@ -2406,8 +2406,8 @@ export class MuthurTerminalCartridge implements Cartridge {
             keys: 'Drag Vector · Snap Gate/Fix · RMB/DblClk Go-Around · Strip Ping',
           },
           bitcoin: {
-            brief: 'Live Bitcoin market, Cowen risk bands, mempool, treasuries & Cycle Pilot sim.',
-            keys: '1-5 Stations · L Log/Lin · H Guide · ESC Menu',
+            brief: 'Institutional BTC analytics: Regime score, derivatives, on-chain flows, macro & cross-asset.',
+            keys: '1-5 Tabs · L Log/Lin · H Guide · ESC Menu',
           },
         };
         const info = BRIEF_BY_ID[focusedBay.programId];
@@ -2448,11 +2448,11 @@ export class MuthurTerminalCartridge implements Cartridge {
             curY += is1979Dir ? 25 : 22;
 
             const stations: ReadonlyArray<readonly [string, string]> = [
-              ['01 COMMAND DECK', 'SPOT · LOG RAINBOW'],
-              ['02 RISK & CYCLES', 'COWEN · BMSB · PI'],
-              ['03 ON-CHAIN NET', 'MEMPOOL · MAYER · PUELL'],
-              ['04 TREASURY MACRO', '21M · MSTR · HURDLE'],
-              ['05 CYCLE PILOT', 'INTERACTIVE SIM'],
+              ['01 COMMAND CENTER', 'REGIME · 4 PILLARS'],
+              ['02 RISK & VOLATILITY', 'COWEN · FUNDING · IV'],
+              ['03 BLOCKCHAIN & FLOWS', 'MVRV · STH · ETF'],
+              ['04 MACRO PLUMBING', 'NET LIQ · G3 · SOFR'],
+              ['05 CROSS-ASSET REGIME', 'HY OAS · XAU · CORR'],
             ];
             for (let idx = 0; idx < stations.length; idx++) {
               if (curY + 10 > footTop - 4) break;

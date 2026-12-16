@@ -1,37 +1,55 @@
 import {
   computeCirculatingBtcFromHeight,
+  computeCompositeRegime,
+  computeCrossAssetRegimesSnapshot,
   computeDailyIndicators,
+  computeDerivativesSnapshot,
   computeHashrateRibbons,
+  computeMacroPlumbingSnapshot,
   computeMetricsSnapshot,
+  computeOnChainFlowsSnapshot,
   formatDateUtc,
 } from './BtcMetricsEngine';
+import { todayDateUtc } from './providers/http';
+import { createOracleProviders } from './providers/registry';
+import type {
+  CoinMetricsMvrvPayload,
+  DerivativesRawPayload,
+  LiveTreasuryAndNyFedPayload,
+  OffshoreSpotQuote,
+  OracleProviderBundle,
+  OracleProviderConfig,
+  ProviderFetchContext,
+  StablecoinSupplyPayload,
+} from './providers/types';
 import {
   ABOVE_GROUND_GOLD_OZ,
   BTC_MAX_SUPPLY,
   type BtcFeedEvents,
   type BtcOracleDataState,
   type ConfirmedBlockInfo,
-  type CorporateTreasuriesSummary,
-  type CorporateTreasuryEntry,
-  type FearGreedPoint,
-  type FearGreedSummary,
+  type CrossAssetSnapshotFile,
+  type DateValuePoint,
+  type FeedCadence,
   type FeedHealthEntry,
   type FeedHealthMap,
   type FeedKey,
   type FeedStatus,
   type LiveSpotSnapshot,
+  type MacroSnapshotFile,
   type MempoolProjectedBlock,
   type MempoolSnapshot,
+  type OnChainFlowsSnapshotFile,
   type RawDailyCandle,
   type RiskZoneLabel,
 } from './types';
 
-const CACHE_STORAGE_KEY = 'muthur_btc_oracle_cache_v1';
-const COINGECKO_MIN_INTERVAL_MS = 6 * 60 * 1000; // 6 min to stay comfortably under CoinGecko free rate limits
+const CACHE_KEY_CORE = 'muthur_btc_oracle_v2_core';
+const CACHE_KEY_SNAPSHOTS = 'muthur_btc_oracle_v2_snapshots';
 const FETCH_TIMEOUT_MS = 10_000;
 const DAY_SEC = 86_400;
 
-// Verified CORS-enabled endpoints (zero custom headers so all GETs remain CORS simple requests)
+// Browser-direct CORS-verified core endpoints (zero custom headers -> CORS simple requests)
 const URL_BLOCKCHAIN_HISTORY =
   'https://api.blockchain.info/charts/market-price?timespan=all&sampled=false&format=json&cors=true';
 const URL_KRAKEN_OHLC = 'https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440';
@@ -41,9 +59,8 @@ const URL_BITSTAMP_OHLC = 'https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=864
 const URL_COINBASE_CANDLES =
   'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400';
 
-const URL_KRAKEN_TICKER = 'https://api.kraken.com/0/public/Ticker?pair=XBTUSD,PAXGUSD,ETHXBT';
+const URL_KRAKEN_TICKER = 'https://api.kraken.com/0/public/Ticker?pair=XBTUSD,PAXGUSD';
 const URL_COINBASE_STATS = 'https://api.exchange.coinbase.com/products/BTC-USD/stats';
-const URL_COINBASE_ETHBTC = 'https://api.exchange.coinbase.com/products/ETH-BTC/ticker';
 const URL_COINPAPRIKA_BTC = 'https://api.coinpaprika.com/v1/tickers/btc-bitcoin';
 const URL_MEMPOOL_PRICES = 'https://mempool.space/api/v1/prices';
 const URL_GOLD_XAU = 'https://api.gold-api.com/price/XAU';
@@ -57,13 +74,6 @@ const URL_BLOCKCHAIN_HASHRATE =
   'https://api.blockchain.info/charts/hash-rate?timespan=2years&format=json&cors=true';
 const URL_MEMPOOL_TIP_HEIGHT = 'https://mempool.space/api/blocks/tip/height';
 
-const URL_FNG = 'https://api.alternative.me/fng/?limit=365';
-const URL_COINGECKO_GLOBAL = 'https://api.coingecko.com/api/v3/global';
-const URL_COINGECKO_TREASURIES =
-  'https://api.coingecko.com/api/v3/companies/public_treasury/bitcoin';
-const URL_COINGECKO_SIMPLE =
-  'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,pax-gold,ethereum&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true&include_market_cap=true';
-
 const WS_COINBASE = 'wss://ws-feed.exchange.coinbase.com';
 const WS_KRAKEN = 'wss://ws.kraken.com/v2';
 const WS_BITSTAMP = 'wss://ws.bitstamp.net';
@@ -72,59 +82,23 @@ const WS_MEMPOOL = 'wss://mempool.space/api/v1/ws';
 type SpotWsProvider = 'COINBASE' | 'KRAKEN' | 'BITSTAMP';
 const SPOT_WS_PROVIDERS: readonly SpotWsProvider[] = ['COINBASE', 'KRAKEN', 'BITSTAMP'];
 
-// Emergency offline historical anchors (ONLY used during pre-network hydration or if ALL live APIs fail)
+// Emergency offline historical anchors (ONLY used before network hydration or if ALL live APIs fail)
 const EMERGENCY_ARCHIVE_ANCHORS: ReadonlyArray<readonly [string, number]> = [
   ['2011-01-01', 0.3],
-  ['2011-06-08', 29.6],
-  ['2011-11-18', 2.1],
   ['2012-11-28', 12.3],
-  ['2013-04-09', 230],
   ['2013-11-30', 1150],
   ['2015-01-14', 178],
   ['2016-07-09', 650],
-  ['2017-01-01', 998],
-  ['2017-06-11', 2950],
   ['2017-12-17', 19665],
   ['2018-12-15', 3200],
-  ['2019-06-26', 12900],
-  ['2020-03-12', 4950],
   ['2020-05-11', 8600],
-  ['2020-12-31', 28990],
-  ['2021-04-14', 63500],
-  ['2021-07-20', 29800],
   ['2021-11-10', 68790],
-  ['2022-06-18', 18900],
   ['2022-11-21', 15750],
-  ['2023-07-01', 30600],
-  ['2024-03-14', 73100],
   ['2024-04-20', 64900],
-  ['2024-08-05', 54000],
   ['2024-12-17', 106100],
-  ['2025-04-08', 76300],
   ['2025-10-06', 126198],
-  ['2026-02-01', 84000],
   ['2026-06-01', 68000],
-  ['2026-11-01', 52000],
-];
-
-// Fallback public treasury archive (ONLY used if CoinGecko is unreachable / rate-limited & no cache exists)
-const FALLBACK_TREASURY_COMPANIES: ReadonlyArray<{
-  name: string;
-  ticker: string;
-  country: string;
-  btcHoldings: number;
-  entryValueUsd: number | null;
-}> = [
-  { name: 'Strategy (MicroStrategy)', ticker: 'MSTR', country: 'US', btcHoldings: 499_096, entryValueUsd: 33_100_000_000 },
-  { name: 'MARA Holdings', ticker: 'MARA', country: 'US', btcHoldings: 46_374, entryValueUsd: null },
-  { name: 'Riot Platforms', ticker: 'RIOT', country: 'US', btcHoldings: 18_692, entryValueUsd: null },
-  { name: 'CleanSpark', ticker: 'CLSK', country: 'US', btcHoldings: 11_177, entryValueUsd: null },
-  { name: 'Tesla', ticker: 'TSLA', country: 'US', btcHoldings: 11_509, entryValueUsd: 336_000_000 },
-  { name: 'Hut 8 Mining', ticker: 'HUT', country: 'US', btcHoldings: 10_237, entryValueUsd: null },
-  { name: 'Coinbase Global', ticker: 'COIN', country: 'US', btcHoldings: 9_480, entryValueUsd: null },
-  { name: 'Block, Inc.', ticker: 'XYZ', country: 'US', btcHoldings: 8_485, entryValueUsd: 220_000_000 },
-  { name: 'Galaxy Digital', ticker: 'GLXY', country: 'CA', btcHoldings: 8_100, entryValueUsd: null },
-  { name: 'Metaplanet', ticker: '3350.T', country: 'JP', btcHoldings: 2_888, entryValueUsd: null },
+  ['2026-12-01', 48000],
 ];
 
 function num(v: unknown, fallback = 0): number {
@@ -170,8 +144,7 @@ function buildEmergencyArchiveCandles(): RawDailyCandle[] {
     for (let s = 0; s < steps; s++) {
       const frac = s / steps;
       const ts = t1 + s * DAY_SEC;
-      // Smooth log interpolation with tiny deterministic micro-variation for non-zero volatility
-      const wave = Math.sin(ts * 0.00017) * 0.025 + Math.cos(ts * 0.00043) * 0.015;
+      const wave = Math.sin(ts * 0.00017) * 0.02 + Math.cos(ts * 0.00043) * 0.012;
       const close = Math.exp(logP1 + (logP2 - logP1) * frac + wave);
       out.push({
         timestampSec: ts,
@@ -199,87 +172,70 @@ function buildEmergencyArchiveCandles(): RawDailyCandle[] {
 }
 
 function createInitialHealth(): FeedHealthMap {
-  const make = (key: FeedKey, label: string): FeedHealthEntry => ({
+  const make = (key: FeedKey, label: string, cadence: FeedCadence): FeedHealthEntry => ({
     key,
     label,
     status: 'LOADING',
+    cadence,
     source: 'SYNCING...',
+    tier: 'FREE',
+    asOfDateStr: todayDateUtc(),
     lastUpdatedMs: 0,
     errorMsg: null,
   });
   return {
-    spot: make('spot', 'SPOT STREAM'),
-    history: make('history', 'DAILY HISTORY'),
-    mempool: make('mempool', 'MEMPOOL & BLOCKS'),
-    fng: make('fng', 'FEAR & GREED'),
-    global: make('global', 'GLOBAL DOMINANCE'),
-    treasuries: make('treasuries', 'TREASURIES'),
-    gold: make('gold', 'GOLD XAU'),
+    spot: make('spot', 'SPOT STREAM', 'LIVE_WS'),
+    history: make('history', 'DAILY HISTORY', 'DAILY'),
+    mempool: make('mempool', 'MEMPOOL & HASH', 'LIVE_WS'),
+    derivatives: make('derivatives', 'PERPS & DERIBIT', 'INTRADAY'),
+    onchain: make('onchain', 'ON-CHAIN VALUATION', 'DAILY'),
+    etfFlows: make('etfFlows', 'SPOT ETF FLOWS', 'DAILY'),
+    stablecoins: make('stablecoins', 'STABLECOIN SUPPLY', 'DAILY'),
+    macroPlumbing: make('macroPlumbing', 'MACRO PLUMBING', 'WEEKLY_H41'),
+    crossAsset: make('crossAsset', 'CROSS-ASSET & HY', 'DAILY'),
+    gold: make('gold', 'GOLD XAU', 'DAILY'),
   };
 }
 
-function buildTreasurySummary(
-  entries: CorporateTreasuryEntry[],
-  spotPrice: number,
-  isLive: boolean,
-  sourceLabel: string,
-  asOfDate: string
-): CorporateTreasuriesSummary {
-  const safePrice = Math.max(1, spotPrice);
-  let totalBtc = 0;
-  let totalUsd = 0;
-  const revalued = entries.map((e) => {
-    const usdValue = e.btcHoldings * safePrice;
-    totalBtc += e.btcHoldings;
-    totalUsd += usdValue;
-    return {
-      ...e,
-      usdValue,
-      pctOf21M: (e.btcHoldings / BTC_MAX_SUPPLY) * 100,
-    };
-  });
-  return {
-    entries: revalued,
-    totalBtc,
-    totalUsd,
-    pctOf21M: (totalBtc / BTC_MAX_SUPPLY) * 100,
-    isLive,
-    sourceLabel,
-    asOfDate,
-  };
-}
-
-interface PersistedOracleCache {
+interface PersistedCoreCache {
   savedAtMs: number;
-  coingeckoSavedAtMs: number;
   spotPrice: number;
   change24hPct: number;
   high24h: number;
   low24h: number;
   vol24hUsd: number;
   vol24hBtc: number;
-  btcDominance: number | null;
-  ethBtc: number | null;
   goldPriceUsd: number | null;
   historySource: string;
-  /** Compact tuples: [tsSec, open, high, low, close, volume] */
   rawCandles: Array<[number, number, number, number, number, number]>;
+  krakenGoldDaily?: Array<[string, number]>;
   mempool: MempoolSnapshot;
-  fearGreed: FearGreedSummary;
-  treasuries: CorporateTreasuriesSummary;
+}
+
+interface PersistedSnapshotsCache {
+  savedAtMs: number;
+  macroFile: MacroSnapshotFile | null;
+  crossAssetFile: CrossAssetSnapshotFile | null;
+  onchainFlowsFile: OnChainFlowsSnapshotFile | null;
+  liveTreasuryNyFed: LiveTreasuryAndNyFedPayload | null;
+  stablecoins: StablecoinSupplyPayload | null;
+  stablecoinsAsOf: string;
+  coinMetricsMvrv: CoinMetricsMvrvPayload | null;
 }
 
 /**
- * Resilient multi-provider browser-CORS Live Telemetry & WebSocket Service for Slot 06 ("BITCOIN ORACLE").
+ * Cadence-aware Institutional Telemetry & WebSocket Orchestrator for Bitcoin Dashboard 2.0.
  *
- * - Primary History: Blockchain.com (2010..today) overlaid with Kraken 721D true OHLCV; fallback CoinMetrics -> Bitstamp -> Coinbase.
- * - Primary Spot WS: Coinbase Exchange -> Kraken v2 -> Bitstamp, with automatic exponential-backoff reconnect & Kraken/Coinbase REST polling fallback.
- * - Live On-Chain: Mempool.space WebSocket (instant new mined block detection + mempool blocks) + Mempool.space REST (fees, blocks, difficulty, 1Y hashrate).
- * - Macro: Fear & Greed (alternative.me), Gold (gold-api.com -> Kraken PAXG), ETH/BTC (Kraken -> Coinbase), CoinGecko Global Dominance & Corporate Treasuries (rate-limit-safe cached).
- * - Zero leaks: stop() closes all WebSockets, clears all timers, and aborts all pending fetches.
+ * - Real-time WebSockets: Coinbase -> Kraken -> Bitstamp spot cascade + Mempool.space live blocks/fees.
+ * - Intraday CORS providers (30s–60s): 5-venue Perp OI/Funding + Deribit Options Surface (25D Skew, 7D–30D IV),
+ *   Coinbase vs Offshore Spot Premium.
+ * - Daily / Weekly H.4.1 providers: US Treasury Fiscal Data daily TGA, NY Fed daily SOFR & ON RRP, DefiLlama Stablecoins,
+ *   CoinMetrics T-1 MVRV, Kraken PAXG 721d Gold, Frankfurter FX, plus `/api/btc-oracle/*` -> `/data/btc-*.json` snapshots.
+ * - Zero leaks: stop() closes all WebSockets, clears all timers, and aborts all pending requests.
  */
 export class BtcFeedService {
-  private events: BtcFeedEvents;
+  private readonly events: BtcFeedEvents;
+  private readonly providers: OracleProviderBundle;
   private listeners = new Set<(state: BtcOracleDataState) => void>();
 
   private state: BtcOracleDataState;
@@ -287,11 +243,35 @@ export class BtcFeedService {
   private historySource = 'OFFLINE ARCHIVE';
   private isArchiveFallback = true;
 
+  // Institutional domain raw caches
+  private derivativesRaw: DerivativesRawPayload | null = null;
+  private derivativesSource = 'SYNCING...';
+  private derivativesTier: 'FREE' | 'PAID_KEY' = 'FREE';
+  private derivativesFetchedMs = 0;
+
+  private coinMetricsMvrv: CoinMetricsMvrvPayload | null = null;
+  private onchainFlowsFile: OnChainFlowsSnapshotFile | null = null;
+  private offshoreQuote: OffshoreSpotQuote | null = null;
+  private premiumHistory: Array<{ timestampMs: number; premiumPct: number }> = [];
+  private stablecoins: StablecoinSupplyPayload | null = null;
+  private stablecoinsAsOf = '';
+  private stablecoinsUpdatedMs = 0;
+
+  private macroFile: MacroSnapshotFile | null = null;
+  private macroSource = 'SYNCING...';
+  private liveTreasuryNyFed: LiveTreasuryAndNyFedPayload | null = null;
+
+  private crossAssetFile: CrossAssetSnapshotFile | null = null;
+  private crossAssetSource = 'SYNCING...';
+  private krakenGoldDaily: DateValuePoint[] = [];
+  private frankfurterUsdjpy: DateValuePoint[] = [];
+
   private started = false;
   private generation = 0;
+  private lifecycleAbort: AbortController | null = null;
   private activeControllers = new Set<AbortController>();
 
-  // WebSocket handles & reconnect timers
+  // WebSockets & reconnect timers
   private spotWs: WebSocket | null = null;
   private spotWsProviderIdx = 0;
   private spotWsBackoffMs = 1500;
@@ -301,18 +281,20 @@ export class BtcFeedService {
   private mempoolWsBackoffMs = 2000;
   private mempoolWsReconnectTimer: number | null = null;
 
-  // Periodic REST poll timers & throttles
+  // Cadence-separated poll timers
   private spotRestTimer: number | null = null;
+  private intradayTimer: number | null = null;
   private mempoolRestTimer: number | null = null;
-  private macroRestTimer: number | null = null;
+  private dailyMacroTimer: number | null = null;
   private persistTimer: number | null = null;
 
   private lastMetricsRecomputeMs = 0;
-  private lastCoingeckoFetchMs = 0;
   private lastKnownRiskZone: RiskZoneLabel | null = null;
+  private prevActiveAlertIds = new Set<string>();
 
-  constructor(events: BtcFeedEvents = {}) {
+  constructor(events: BtcFeedEvents = {}, providerConfig?: OracleProviderConfig) {
     this.events = events;
+    this.providers = createOracleProviders(providerConfig);
     this.state = this.createInitialState();
     this.hydrateFromCache();
   }
@@ -333,40 +315,54 @@ export class BtcFeedService {
     this.started = true;
     this.generation++;
     const gen = this.generation;
+    this.lifecycleAbort = new AbortController();
 
-    // 1. Fire live REST hydration concurrently (zero custom headers -> CORS simple requests)
-    void this.fetchSpotAndMacroRest(gen);
+    // 1. Fire live concurrent hydration across all cadences
+    void this.fetchSpotAndGoldRest(gen);
     void this.fetchHistory(gen);
     void this.fetchMempoolRest(gen);
-    void this.fetchFearGreed(gen);
-    void this.fetchCoinGeckoGlobalAndTreasuries(gen, false);
+    void this.fetchCoinbasePremium(gen);
+    void this.fetchDerivatives(gen);
+    void this.fetchOnChainAndFlows(gen);
+    void this.fetchMacroPlumbing(gen);
+    void this.fetchCrossAsset(gen);
 
-    // 2. Open streaming WebSockets (Spot + Mempool live blocks)
+    // 2. Open streaming WebSockets (Live Spot + Live Mempool Blocks)
     this.connectSpotWs(gen);
     this.connectMempoolWs(gen);
 
-    // 3. Schedule steady fallback/refresh polls
+    // 3. Cadence-tiered refresh schedules
+    // Spot REST fallback (14s if WS disconnected)
     this.spotRestTimer = window.setInterval(() => {
       if (!this.started || this.generation !== gen) return;
-      // Poll spot REST every 14s when WS isn't LIVE, or every ~42s to refresh Gold & ETH/BTC
       const wsLive = this.state.spot.wsStatus === 'LIVE';
       const staleSpot = Date.now() - this.state.spot.lastTickMs > 20_000;
       if (!wsLive || staleSpot) {
-        void this.fetchSpotAndMacroRest(gen);
+        void this.fetchSpotAndGoldRest(gen);
       }
     }, 14_000);
 
+    // Intraday microstructure cadence (45s: Coinbase Premium + 5-venue Perps + Deribit Options)
+    this.intradayTimer = window.setInterval(() => {
+      if (!this.started || this.generation !== gen) return;
+      void this.fetchCoinbasePremium(gen);
+      void this.fetchDerivatives(gen);
+    }, 45_000);
+
+    // Mempool / Hashrate cadence (60s REST backup)
     this.mempoolRestTimer = window.setInterval(() => {
       if (!this.started || this.generation !== gen) return;
       void this.fetchMempoolRest(gen);
-    }, 45_000);
+    }, 60_000);
 
-    this.macroRestTimer = window.setInterval(() => {
+    // Daily / Weekly H.4.1 cadence (15m: Fiscal Data TGA, NY Fed SOFR/RRP, FRED/Yahoo/ETF snapshots, DefiLlama, CoinMetrics)
+    this.dailyMacroTimer = window.setInterval(() => {
       if (!this.started || this.generation !== gen) return;
-      void this.fetchSpotAndMacroRest(gen);
-      void this.fetchFearGreed(gen);
-      void this.fetchCoinGeckoGlobalAndTreasuries(gen, false);
-    }, 3 * 60_000);
+      void this.fetchSpotAndGoldRest(gen);
+      void this.fetchOnChainAndFlows(gen);
+      void this.fetchMacroPlumbing(gen);
+      void this.fetchCrossAsset(gen);
+    }, 15 * 60_000);
   }
 
   public stop(): void {
@@ -374,7 +370,13 @@ export class BtcFeedService {
     this.started = false;
     this.generation++;
 
-    // Abort all in-flight fetches
+    try {
+      this.lifecycleAbort?.abort();
+    } catch {
+      // Ignore
+    }
+    this.lifecycleAbort = null;
+
     for (const ctrl of this.activeControllers) {
       try {
         ctrl.abort();
@@ -384,27 +386,25 @@ export class BtcFeedService {
     }
     this.activeControllers.clear();
 
-    // Clear timers
     for (const timer of [
       this.spotWsReconnectTimer,
       this.mempoolWsReconnectTimer,
       this.spotRestTimer,
+      this.intradayTimer,
       this.mempoolRestTimer,
-      this.macroRestTimer,
+      this.dailyMacroTimer,
       this.persistTimer,
     ]) {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
+      if (timer !== null) window.clearTimeout(timer);
     }
     this.spotWsReconnectTimer = null;
     this.mempoolWsReconnectTimer = null;
     this.spotRestTimer = null;
+    this.intradayTimer = null;
     this.mempoolRestTimer = null;
-    this.macroRestTimer = null;
+    this.dailyMacroTimer = null;
     this.persistTimer = null;
 
-    // Close WebSockets cleanly
     this.closeSocket(this.spotWs);
     this.spotWs = null;
     this.closeSocket(this.mempoolWs);
@@ -414,11 +414,15 @@ export class BtcFeedService {
   public refreshAll(): void {
     if (!this.started) return;
     const gen = this.generation;
-    void this.fetchSpotAndMacroRest(gen);
+    void this.fetchSpotAndGoldRest(gen);
     void this.fetchHistory(gen);
     void this.fetchMempoolRest(gen);
-    void this.fetchFearGreed(gen);
-    void this.fetchCoinGeckoGlobalAndTreasuries(gen, true);
+    void this.fetchCoinbasePremium(gen);
+    void this.fetchDerivatives(gen);
+    void this.fetchOnChainAndFlows(gen);
+    void this.fetchMacroPlumbing(gen);
+    void this.fetchCrossAsset(gen);
+
     if (!this.spotWs || this.spotWs.readyState !== WebSocket.OPEN) {
       this.spotWsBackoffMs = 1500;
       this.connectSpotWs(gen);
@@ -430,8 +434,16 @@ export class BtcFeedService {
   }
 
   // ===========================================================================
-  // INITIAL STATE & LOCALSTORAGE CACHE HYDRATION
+  // INITIAL STATE & LOCALSTORAGE HYDRATION
   // ===========================================================================
+
+  private createProviderCtx(): ProviderFetchContext {
+    return {
+      signal: this.lifecycleAbort?.signal ?? new AbortController().signal,
+      proxyBaseUrl: this.providers.config.proxyBaseUrl,
+      staticDataBaseUrl: this.providers.config.staticDataBaseUrl,
+    };
+  }
 
   private createInitialState(): BtcOracleDataState {
     const archiveCandles = buildEmergencyArchiveCandles();
@@ -439,48 +451,32 @@ export class BtcFeedService {
     this.isArchiveFallback = true;
     this.historySource = 'OFFLINE ARCHIVE';
 
-    const defaultFng: FearGreedSummary = {
-      value: 50,
-      label: 'Neutral',
-      prevDayValue: null,
-      prevWeekValue: null,
-      history30d: [],
-      history365d: [],
-      isLive: false,
-      lastUpdatedMs: 0,
-    };
-
     const computedHistory = computeDailyIndicators(archiveCandles);
     const seedPrice = computedHistory[computedHistory.length - 1]?.close ?? 65_000;
-    const seedHeight = 890_000;
-    const metrics = computeMetricsSnapshot(
-      computedHistory,
-      seedPrice,
-      defaultFng,
-      seedHeight,
-      600_000,
-      true
-    );
+    const seedHeight = 900_000;
+    const metrics = computeMetricsSnapshot(computedHistory, seedPrice, seedHeight, 600_000, true);
     const circ = computeCirculatingBtcFromHeight(seedHeight);
-    const defaultGoldPrice = 2_900;
-    const goldMarketCapUsd = ABOVE_GROUND_GOLD_OZ * defaultGoldPrice;
+    const goldMarketCapUsd = ABOVE_GROUND_GOLD_OZ * 2_900;
 
     const spot: LiveSpotSnapshot = {
       price: seedPrice,
       change24hPct: 0,
+      change7dPct: metrics.change7dPct,
       high24h: seedPrice * 1.01,
       low24h: seedPrice * 0.99,
       vol24hUsd: 0,
       vol24hBtc: 0,
       marketCap: seedPrice * circ,
       fdv21m: seedPrice * BTC_MAX_SUPPLY,
-      btcDominance: null,
-      ethBtc: null,
+      satsPerDollar: Math.round(100_000_000 / Math.max(1, seedPrice)),
+      coinbasePriceUsd: null,
+      offshorePriceUsd: null,
+      offshoreSource: 'OFFSHORE',
+      coinbasePremiumPct: null,
       goldPriceUsd: null,
       btcGoldOz: null,
       goldMarketCapUsd,
       btcPctOfGold: null,
-      satsPerDollar: Math.round(100_000_000 / Math.max(1, seedPrice)),
       wsStatus: 'CONNECTING',
       wsSource: 'CONNECTING...',
       lastTickMs: 0,
@@ -503,7 +499,7 @@ export class BtcFeedService {
         previousRetargetPct: 0,
         nextRetargetHeight: Math.ceil(seedHeight / 2016) * 2016,
       },
-      hashrateEh: 750,
+      hashrateEh: 850,
       hashrateRibbonStatus: 'HEALTHY',
       hashrateHistory: [],
       mempoolTxCount: 0,
@@ -513,33 +509,59 @@ export class BtcFeedService {
       lastUpdatedMs: 0,
     };
 
-    const fallbackEntries: CorporateTreasuryEntry[] = FALLBACK_TREASURY_COMPANIES.map((c) => ({
-      name: c.name,
-      ticker: c.ticker,
-      country: c.country,
-      btcHoldings: c.btcHoldings,
-      usdValue: c.btcHoldings * seedPrice,
-      pctOf21M: (c.btcHoldings / BTC_MAX_SUPPLY) * 100,
-      entryValueUsd: c.entryValueUsd,
-      isLive: false,
-      asOfDate: '2026-03',
-    }));
-
-    const treasuries = buildTreasurySummary(
-      fallbackEntries,
-      seedPrice,
-      false,
-      'ARCHIVE (SYNCING...)',
-      '2026-03'
+    const derivatives = computeDerivativesSnapshot(
+      { venues: [], oiHistory30d: [], fundingHistory30d: [], options: [], dvolIndex: null },
+      spot.marketCap,
+      'SYNCING...',
+      'FREE',
+      0
     );
+
+    const onchainFlows = computeOnChainFlowsSnapshot({
+      history: computedHistory,
+      livePrice: seedPrice,
+      dailyIssuanceBtc: metrics.supply.dailyNewBtc,
+      coinMetricsMvrv: null,
+      snapshot: null,
+      offshoreQuote: null,
+      premiumHistory: [],
+      stablecoins: null,
+      stablecoinsAsOf: todayDateUtc(),
+      stablecoinsUpdatedMs: 0,
+    });
+
+    const macroPlumbing = computeMacroPlumbingSnapshot(null, null, 'SYNCING...');
+    const crossAsset = computeCrossAssetRegimesSnapshot({
+      btcHistory: computedHistory,
+      liveBtcPrice: seedPrice,
+      liveGoldPriceUsd: null,
+      circulatingBtc: circ,
+      crossAssetFile: null,
+      krakenGoldDaily: [],
+      frankfurterUsdjpy: [],
+      broadUsdFallback: [],
+      sourceLabel: 'SYNCING...',
+    });
+
+    const regime = computeCompositeRegime({
+      metrics,
+      derivatives,
+      onchainFlows,
+      macroPlumbing,
+      crossAsset,
+      mempool,
+    });
 
     return {
       spot,
       history: computedHistory,
       metrics,
+      regime,
+      derivatives,
+      onchainFlows,
+      macroPlumbing,
+      crossAsset,
       mempool,
-      fearGreed: defaultFng,
-      treasuries,
       health: createInitialHealth(),
       lastBlockDetectedHeight: 0,
       isInitialHydrated: false,
@@ -549,87 +571,144 @@ export class BtcFeedService {
   private hydrateFromCache(): void {
     try {
       if (typeof window === 'undefined' || !window.localStorage) return;
-      const raw = window.localStorage.getItem(CACHE_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<PersistedOracleCache>;
-      if (!parsed || typeof parsed.savedAtMs !== 'number') return;
 
-      this.lastCoingeckoFetchMs = num(parsed.coingeckoSavedAtMs, 0);
+      const coreRaw = window.localStorage.getItem(CACHE_KEY_CORE);
+      if (coreRaw) {
+        const parsed = JSON.parse(coreRaw) as Partial<PersistedCoreCache>;
+        if (parsed && typeof parsed.savedAtMs === 'number') {
+          if (Array.isArray(parsed.rawCandles) && parsed.rawCandles.length >= 200) {
+            this.rawCandles = parsed.rawCandles.map((t) => ({
+              timestampSec: t[0],
+              dateStr: formatDateUtc(t[0]),
+              open: t[1],
+              high: t[2],
+              low: t[3],
+              close: t[4],
+              volume: t[5],
+            }));
+            this.isArchiveFallback = false;
+            this.historySource = parsed.historySource || 'CACHED HISTORY';
+            this.setHealth(
+              'history',
+              'CACHED',
+              'DAILY',
+              `${this.historySource} (CACHED)`,
+              'FREE',
+              this.rawCandles[this.rawCandles.length - 1]?.dateStr ?? todayDateUtc(),
+              parsed.savedAtMs,
+              null
+            );
+          }
 
-      if (Array.isArray(parsed.rawCandles) && parsed.rawCandles.length >= 200) {
-        this.rawCandles = parsed.rawCandles.map((t) => ({
-          timestampSec: t[0],
-          dateStr: formatDateUtc(t[0]),
-          open: t[1],
-          high: t[2],
-          low: t[3],
-          close: t[4],
-          volume: t[5],
-        }));
-        this.isArchiveFallback = false;
-        this.historySource = parsed.historySource || 'CACHED HISTORY';
-        this.setHealth('history', 'CACHED', `${this.historySource} (CACHED)`, parsed.savedAtMs, null);
-      }
+          if (Array.isArray(parsed.krakenGoldDaily) && parsed.krakenGoldDaily.length > 0) {
+            this.krakenGoldDaily = parsed.krakenGoldDaily
+              .filter((t) => Array.isArray(t) && typeof t[0] === 'string' && num(t[1], 0) > 500)
+              .map((t) => ({ date: t[0], value: num(t[1], 0) }));
+          }
 
-      if (parsed.fearGreed && Number.isFinite(parsed.fearGreed.value)) {
-        this.state.fearGreed = { ...parsed.fearGreed, isLive: false };
-        this.setHealth('fng', 'CACHED', 'ALTERNATIVE.ME (CACHED)', parsed.fearGreed.lastUpdatedMs || parsed.savedAtMs, null);
-      }
+          if (parsed.mempool && parsed.mempool.blockHeight > 800_000) {
+            const sortedBlocks = Array.isArray(parsed.mempool.confirmedBlocks)
+              ? mergeConfirmedBlocks([], parsed.mempool.confirmedBlocks)
+              : [];
+            const h = Math.max(parsed.mempool.blockHeight, sortedBlocks[0]?.height ?? 0);
+            this.state.mempool = {
+              ...parsed.mempool,
+              blockHeight: h,
+              confirmedBlocks: sortedBlocks,
+              isLive: false,
+            };
+            this.state.lastBlockDetectedHeight = h;
+            this.setHealth(
+              'mempool',
+              'CACHED',
+              'LIVE_WS',
+              'MEMPOOL.SPACE (CACHED)',
+              'FREE',
+              todayDateUtc(),
+              parsed.mempool.lastUpdatedMs || parsed.savedAtMs,
+              null
+            );
+          }
 
-      if (parsed.mempool && parsed.mempool.blockHeight > 800_000) {
-        const sortedCachedBlocks = Array.isArray(parsed.mempool.confirmedBlocks)
-          ? mergeConfirmedBlocks([], parsed.mempool.confirmedBlocks)
-          : [];
-        const cachedHeight = Math.max(
-          parsed.mempool.blockHeight,
-          sortedCachedBlocks[0]?.height ?? 0
-        );
-        this.state.mempool = {
-          ...parsed.mempool,
-          blockHeight: cachedHeight,
-          confirmedBlocks: sortedCachedBlocks,
-          isLive: false,
-        };
-        this.state.lastBlockDetectedHeight = cachedHeight;
-        this.setHealth('mempool', 'CACHED', 'MEMPOOL.SPACE (CACHED)', parsed.mempool.lastUpdatedMs || parsed.savedAtMs, null);
-      }
-
-      const cachedPrice = num(parsed.spotPrice, 0);
-      if (cachedPrice > 1000) {
-        this.state.spot = {
-          ...this.state.spot,
-          price: cachedPrice,
-          change24hPct: num(parsed.change24hPct, 0),
-          high24h: num(parsed.high24h, cachedPrice),
-          low24h: num(parsed.low24h, cachedPrice),
-          vol24hUsd: num(parsed.vol24hUsd, 0),
-          vol24hBtc: num(parsed.vol24hBtc, 0),
-          btcDominance: parsed.btcDominance ?? null,
-          ethBtc: parsed.ethBtc ?? null,
-          goldPriceUsd: parsed.goldPriceUsd ?? null,
-          tickSparkline: [cachedPrice],
-        };
-        this.recomputeDerivedSpotFields();
-        this.setHealth('spot', 'CACHED', 'CACHED SNAPSHOT', parsed.savedAtMs, null);
-      }
-
-      if (parsed.treasuries && Array.isArray(parsed.treasuries.entries) && parsed.treasuries.entries.length > 0) {
-        this.state.treasuries = buildTreasurySummary(
-          parsed.treasuries.entries,
-          this.state.spot.price,
-          parsed.treasuries.isLive,
-          parsed.treasuries.sourceLabel,
-          parsed.treasuries.asOfDate
-        );
-        if (parsed.treasuries.isLive) {
-          this.setHealth('treasuries', 'CACHED', 'COINGECKO (CACHED)', this.lastCoingeckoFetchMs || parsed.savedAtMs, null);
+          const cachedPrice = num(parsed.spotPrice, 0);
+          if (cachedPrice > 1000) {
+            this.state.spot = {
+              ...this.state.spot,
+              price: cachedPrice,
+              change24hPct: num(parsed.change24hPct, 0),
+              high24h: num(parsed.high24h, cachedPrice),
+              low24h: num(parsed.low24h, cachedPrice),
+              vol24hUsd: num(parsed.vol24hUsd, 0),
+              vol24hBtc: num(parsed.vol24hBtc, 0),
+              goldPriceUsd: parsed.goldPriceUsd ?? null,
+              tickSparkline: [cachedPrice],
+            };
+            this.recomputeDerivedSpotFields();
+            this.setHealth(
+              'spot',
+              'CACHED',
+              'LIVE_WS',
+              'CACHED SNAPSHOT',
+              'FREE',
+              todayDateUtc(),
+              parsed.savedAtMs,
+              null
+            );
+          }
         }
       }
 
-      this.rebuildIndicatorsAndMetrics(true);
+      const snapRaw = window.localStorage.getItem(CACHE_KEY_SNAPSHOTS);
+      if (snapRaw) {
+        const s = JSON.parse(snapRaw) as Partial<PersistedSnapshotsCache>;
+        if (s && typeof s.savedAtMs === 'number') {
+          if (s.macroFile) {
+            this.macroFile = s.macroFile;
+            this.macroSource = 'FRED (CACHED)';
+            this.setHealth(
+              'macroPlumbing',
+              'CACHED',
+              'WEEKLY_H41',
+              'FRED (CACHED)',
+              'FREE',
+              s.macroFile.series?.WALCL?.slice(-1)[0]?.date ?? todayDateUtc(),
+              s.macroFile.generatedAtMs || s.savedAtMs,
+              null
+            );
+          }
+          if (s.liveTreasuryNyFed) this.liveTreasuryNyFed = s.liveTreasuryNyFed;
+          if (s.crossAssetFile) {
+            this.crossAssetFile = s.crossAssetFile;
+            this.crossAssetSource = 'FRED + YAHOO (CACHED)';
+            this.setHealth(
+              'crossAsset',
+              'CACHED',
+              'DAILY',
+              'FRED + YAHOO (CACHED)',
+              'FREE',
+              s.crossAssetFile.hyOasPct?.slice(-1)[0]?.date ?? todayDateUtc(),
+              s.crossAssetFile.generatedAtMs || s.savedAtMs,
+              null
+            );
+          }
+          if (s.onchainFlowsFile) {
+            this.onchainFlowsFile = s.onchainFlowsFile;
+          }
+          if (s.coinMetricsMvrv) {
+            this.coinMetricsMvrv = s.coinMetricsMvrv;
+          }
+          if (s.stablecoins) {
+            this.stablecoins = s.stablecoins;
+            this.stablecoinsAsOf = s.stablecoinsAsOf || todayDateUtc();
+            this.stablecoinsUpdatedMs = s.savedAtMs;
+          }
+        }
+      }
+
+      this.rebuildAllComputedState(true);
       this.state.isInitialHydrated = true;
     } catch {
-      // Ignore corrupt or blocked localStorage
+      // Ignore corrupt or restricted localStorage
     }
   }
 
@@ -644,48 +723,61 @@ export class BtcFeedService {
   private persistCacheNow(): void {
     try {
       if (typeof window === 'undefined' || !window.localStorage) return;
-      if (this.isArchiveFallback || this.rawCandles.length < 200) return;
 
-      const compactCandles: Array<[number, number, number, number, number, number]> =
-        this.rawCandles.map((c) => [
-          Math.round(c.timestampSec),
-          Math.round(c.open * 100) / 100,
-          Math.round(c.high * 100) / 100,
-          Math.round(c.low * 100) / 100,
-          Math.round(c.close * 100) / 100,
-          Math.round(c.volume),
-        ]);
+      if (!this.isArchiveFallback && this.rawCandles.length >= 200) {
+        const compactCandles: Array<[number, number, number, number, number, number]> =
+          this.rawCandles.map((c) => [
+            Math.round(c.timestampSec),
+            Math.round(c.open * 100) / 100,
+            Math.round(c.high * 100) / 100,
+            Math.round(c.low * 100) / 100,
+            Math.round(c.close * 100) / 100,
+            Math.round(c.volume),
+          ]);
+        const corePayload: PersistedCoreCache = {
+          savedAtMs: Date.now(),
+          spotPrice: this.state.spot.price,
+          change24hPct: this.state.spot.change24hPct,
+          high24h: this.state.spot.high24h,
+          low24h: this.state.spot.low24h,
+          vol24hUsd: this.state.spot.vol24hUsd,
+          vol24hBtc: this.state.spot.vol24hBtc,
+          goldPriceUsd: this.state.spot.goldPriceUsd,
+          historySource: this.historySource,
+          rawCandles: compactCandles,
+          krakenGoldDaily: this.krakenGoldDaily.map((g) => [g.date, Math.round(g.value * 100) / 100]),
+          mempool: {
+            ...this.state.mempool,
+            confirmedBlocks: this.state.mempool.confirmedBlocks.slice(0, 10),
+            mempoolBlocks: this.state.mempool.mempoolBlocks.slice(0, 8),
+          },
+        };
+        window.localStorage.setItem(CACHE_KEY_CORE, JSON.stringify(corePayload));
+      }
 
-      const payload: PersistedOracleCache = {
+      const snapPayload: PersistedSnapshotsCache = {
         savedAtMs: Date.now(),
-        coingeckoSavedAtMs: this.lastCoingeckoFetchMs,
-        spotPrice: this.state.spot.price,
-        change24hPct: this.state.spot.change24hPct,
-        high24h: this.state.spot.high24h,
-        low24h: this.state.spot.low24h,
-        vol24hUsd: this.state.spot.vol24hUsd,
-        vol24hBtc: this.state.spot.vol24hBtc,
-        btcDominance: this.state.spot.btcDominance,
-        ethBtc: this.state.spot.ethBtc,
-        goldPriceUsd: this.state.spot.goldPriceUsd,
-        historySource: this.historySource,
-        rawCandles: compactCandles,
-        mempool: {
-          ...this.state.mempool,
-          confirmedBlocks: this.state.mempool.confirmedBlocks.slice(0, 10),
-          mempoolBlocks: this.state.mempool.mempoolBlocks.slice(0, 8),
-        },
-        fearGreed: this.state.fearGreed,
-        treasuries: this.state.treasuries,
+        macroFile: this.macroFile,
+        crossAssetFile: this.crossAssetFile,
+        onchainFlowsFile: this.onchainFlowsFile,
+        liveTreasuryNyFed: this.liveTreasuryNyFed,
+        stablecoins: this.stablecoins,
+        stablecoinsAsOf: this.stablecoinsAsOf,
+        coinMetricsMvrv: this.coinMetricsMvrv
+          ? {
+              ...this.coinMetricsMvrv,
+              mvrvHistory: this.coinMetricsMvrv.mvrvHistory.slice(-400),
+            }
+          : null,
       };
-      window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(payload));
+      window.localStorage.setItem(CACHE_KEY_SNAPSHOTS, JSON.stringify(snapPayload));
     } catch {
-      // Ignore quota / storage errors
+      // Ignore quota / private mode storage errors
     }
   }
 
   // ===========================================================================
-  // NETWORK HELPERS (ZERO CUSTOM HEADERS -> CORS SIMPLE REQUESTS)
+  // NETWORK HELPERS & HEALTH UPDATER
   // ===========================================================================
 
   private async fetchJson<T>(url: string, gen: number, timeoutMs = FETCH_TIMEOUT_MS): Promise<T> {
@@ -694,13 +786,9 @@ export class BtcFeedService {
     const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as T;
-      if (!this.started || this.generation !== gen) {
-        throw new Error('ABORTED');
-      }
+      if (!this.started || this.generation !== gen) throw new Error('ABORTED');
       return data;
     } finally {
       window.clearTimeout(timer);
@@ -714,13 +802,9 @@ export class BtcFeedService {
     const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
-      if (!this.started || this.generation !== gen) {
-        throw new Error('ABORTED');
-      }
+      if (!this.started || this.generation !== gen) throw new Error('ABORTED');
       return text;
     } finally {
       window.clearTimeout(timer);
@@ -731,7 +815,10 @@ export class BtcFeedService {
   private setHealth(
     key: FeedKey,
     status: FeedStatus,
+    cadence: FeedCadence,
     source: string,
+    tier: 'FREE' | 'PAID_KEY',
+    asOfDateStr: string,
     lastUpdatedMs: number,
     errorMsg: string | null
   ): void {
@@ -741,7 +828,10 @@ export class BtcFeedService {
         key,
         label: this.state.health[key].label,
         status,
+        cadence,
         source,
+        tier,
+        asOfDateStr,
         lastUpdatedMs,
         errorMsg,
       },
@@ -749,28 +839,327 @@ export class BtcFeedService {
   }
 
   // ===========================================================================
-  // A. HISTORICAL DAILY CANDLES (BLOCKCHAIN.COM + KRAKEN OHLCV OVERLAY)
+  // 1. INSTITUTIONAL PROVIDER ORCHESTRATION (TABS 2, 3, 4, 5)
+  // ===========================================================================
+
+  private async fetchCoinbasePremium(gen: number): Promise<void> {
+    try {
+      const res = await this.providers.spotFlow.fetchCoinbaseAndOffshoreSpot(
+        this.createProviderCtx()
+      );
+      if (!this.started || this.generation !== gen) return;
+      this.offshoreQuote = res.data;
+
+      if (
+        res.data.coinbasePrice !== null &&
+        res.data.offshorePrice !== null &&
+        res.data.offshorePrice > 0 &&
+        Math.abs(res.data.coinbaseTsMs - res.data.offshoreTsMs) < 60_000
+      ) {
+        const prem =
+          ((res.data.coinbasePrice - res.data.offshorePrice) / res.data.offshorePrice) * 100;
+        this.premiumHistory.push({ timestampMs: res.fetchedAtMs, premiumPct: prem });
+        if (this.premiumHistory.length > 60) this.premiumHistory.shift();
+        this.state.spot.coinbasePriceUsd = res.data.coinbasePrice;
+        this.state.spot.offshorePriceUsd = res.data.offshorePrice;
+        this.state.spot.offshoreSource = res.data.offshoreVenueLabel;
+        this.state.spot.coinbasePremiumPct = prem;
+      }
+
+      this.recomputeInstitutionalPillars();
+      this.emitState();
+    } catch {
+      // Non-fatal intraday poll failure
+    }
+  }
+
+  private async fetchDerivatives(gen: number): Promise<void> {
+    try {
+      const res = await this.providers.derivatives.fetchDerivativesRaw(this.createProviderCtx());
+      if (!this.started || this.generation !== gen) return;
+      this.derivativesRaw = res.data;
+      this.derivativesSource = res.source;
+      this.derivativesTier = res.tier;
+      this.derivativesFetchedMs = res.fetchedAtMs;
+
+      this.setHealth(
+        'derivatives',
+        'LIVE',
+        'INTRADAY',
+        res.source,
+        res.tier,
+        res.asOfDateStr,
+        res.fetchedAtMs,
+        null
+      );
+      this.recomputeInstitutionalPillars();
+      this.emitState();
+    } catch (err) {
+      if (!this.started || this.generation !== gen) return;
+      if (!this.derivativesRaw) {
+        this.setHealth(
+          'derivatives',
+          'OFFLINE',
+          'INTRADAY',
+          'DERIVATIVES UNAVAILABLE',
+          'FREE',
+          todayDateUtc(),
+          0,
+          err instanceof Error ? err.message : 'ERROR'
+        );
+        this.emitState();
+      }
+    }
+  }
+
+  private async fetchOnChainAndFlows(gen: number): Promise<void> {
+    const ctx = this.createProviderCtx();
+    const [cmRes, snapRes, stablesRes] = await Promise.allSettled([
+      this.providers.onchain.fetchCoinMetricsMvrv(ctx),
+      this.providers.onchain.fetchOnChainFlowsSnapshot(ctx),
+      this.providers.spotFlow.fetchStablecoinSupply(ctx),
+    ]);
+    if (!this.started || this.generation !== gen) return;
+
+    let needIndicatorRebuild = false;
+
+    if (cmRes.status === 'fulfilled') {
+      this.coinMetricsMvrv = cmRes.value.data;
+      needIndicatorRebuild = true;
+      this.setHealth(
+        'onchain',
+        'LIVE',
+        'DAILY',
+        cmRes.value.source,
+        cmRes.value.tier,
+        cmRes.value.asOfDateStr,
+        cmRes.value.fetchedAtMs,
+        null
+      );
+    }
+
+    if (snapRes.status === 'fulfilled') {
+      this.onchainFlowsFile = snapRes.value.data;
+      needIndicatorRebuild = true;
+      const etf = snapRes.value.data.etfFlows;
+      this.setHealth(
+        'etfFlows',
+        etf.daily.length > 0 ? 'LIVE' : 'STALE',
+        'DAILY',
+        etf.source || 'BITBO ETF',
+        etf.tier,
+        etf.asOfDate || todayDateUtc(),
+        snapRes.value.fetchedAtMs,
+        null
+      );
+      if (cmRes.status !== 'fulfilled' && snapRes.value.data.onchain.mvrv.length > 0) {
+        this.setHealth(
+          'onchain',
+          'LIVE',
+          snapRes.value.cadence,
+          snapRes.value.data.onchain.source,
+          snapRes.value.data.onchain.tier,
+          snapRes.value.data.onchain.asOfDate,
+          snapRes.value.fetchedAtMs,
+          null
+        );
+      }
+    } else if (!this.onchainFlowsFile) {
+      this.setHealth(
+        'etfFlows',
+        'OFFLINE',
+        'DAILY',
+        'ETF SNAPSHOT PENDING',
+        'FREE',
+        todayDateUtc(),
+        0,
+        'SNAPSHOT UNAVAILABLE'
+      );
+    }
+
+    if (stablesRes.status === 'fulfilled') {
+      this.stablecoins = stablesRes.value.data;
+      this.stablecoinsAsOf = stablesRes.value.asOfDateStr;
+      this.stablecoinsUpdatedMs = stablesRes.value.fetchedAtMs;
+      this.setHealth(
+        'stablecoins',
+        'LIVE',
+        'DAILY',
+        stablesRes.value.source,
+        'FREE',
+        stablesRes.value.asOfDateStr,
+        stablesRes.value.fetchedAtMs,
+        null
+      );
+    } else if (!this.stablecoins) {
+      this.setHealth(
+        'stablecoins',
+        'OFFLINE',
+        'DAILY',
+        'DEFILLAMA UNAVAILABLE',
+        'FREE',
+        todayDateUtc(),
+        0,
+        'FETCH FAILED'
+      );
+    }
+
+    if (needIndicatorRebuild) {
+      this.rebuildAllComputedState(false);
+    } else {
+      this.recomputeInstitutionalPillars();
+    }
+    this.emitState();
+    this.schedulePersistCache();
+  }
+
+  private async fetchMacroPlumbing(gen: number): Promise<void> {
+    const ctx = this.createProviderCtx();
+    const [macroRes, liveRes] = await Promise.allSettled([
+      this.providers.macro.fetchMacroSnapshot(ctx),
+      this.providers.macro.fetchLiveTreasuryAndNyFed(ctx),
+    ]);
+    if (!this.started || this.generation !== gen) return;
+
+    if (liveRes.status === 'fulfilled') {
+      this.liveTreasuryNyFed = liveRes.value.data;
+    }
+
+    if (macroRes.status === 'fulfilled') {
+      this.macroFile = macroRes.value.data;
+      this.macroSource = macroRes.value.source;
+      const latestDate =
+        liveRes.status === 'fulfilled'
+          ? liveRes.value.asOfDateStr
+          : macroRes.value.asOfDateStr;
+      this.setHealth(
+        'macroPlumbing',
+        'LIVE',
+        liveRes.status === 'fulfilled' ? 'DAILY' : 'WEEKLY_H41',
+        liveRes.status === 'fulfilled'
+          ? `${macroRes.value.source} + TREASURY/NYFED`
+          : macroRes.value.source,
+        'FREE',
+        latestDate,
+        Date.now(),
+        null
+      );
+    } else if (liveRes.status === 'fulfilled') {
+      this.macroSource = liveRes.value.source;
+      this.setHealth(
+        'macroPlumbing',
+        'LIVE',
+        'DAILY',
+        liveRes.value.source,
+        'FREE',
+        liveRes.value.asOfDateStr,
+        liveRes.value.fetchedAtMs,
+        null
+      );
+    } else if (!this.macroFile) {
+      this.setHealth(
+        'macroPlumbing',
+        'OFFLINE',
+        'WEEKLY_H41',
+        'MACRO SNAPSHOT PENDING',
+        'FREE',
+        todayDateUtc(),
+        0,
+        'FRED SNAPSHOT UNAVAILABLE'
+      );
+    }
+
+    this.recomputeInstitutionalPillars();
+    this.emitState();
+    this.schedulePersistCache();
+  }
+
+  private async fetchCrossAsset(gen: number): Promise<void> {
+    const ctx = this.createProviderCtx();
+    const [crossRes, goldRes, fxRes] = await Promise.allSettled([
+      this.providers.crossAsset.fetchCrossAssetSnapshot(ctx),
+      this.providers.crossAsset.fetchKrakenGoldDaily(ctx),
+      this.providers.crossAsset.fetchFrankfurterFxDaily(ctx),
+    ]);
+    if (!this.started || this.generation !== gen) return;
+
+    if (goldRes.status === 'fulfilled' && goldRes.value.data.length > 0) {
+      this.krakenGoldDaily = goldRes.value.data;
+      const latestGold = goldRes.value.data[goldRes.value.data.length - 1].value;
+      if (this.state.spot.goldPriceUsd === null && latestGold > 500) {
+        this.state.spot.goldPriceUsd = latestGold;
+        this.recomputeDerivedSpotFields();
+      }
+      this.setHealth(
+        'gold',
+        'LIVE',
+        'DAILY',
+        goldRes.value.source,
+        'FREE',
+        goldRes.value.asOfDateStr,
+        goldRes.value.fetchedAtMs,
+        null
+      );
+    }
+
+    if (fxRes.status === 'fulfilled' && fxRes.value.data.usdjpy.length > 0) {
+      this.frankfurterUsdjpy = fxRes.value.data.usdjpy;
+    }
+
+    if (crossRes.status === 'fulfilled') {
+      this.crossAssetFile = crossRes.value.data;
+      this.crossAssetSource = crossRes.value.source;
+      this.setHealth(
+        'crossAsset',
+        'LIVE',
+        'DAILY',
+        crossRes.value.source,
+        'FREE',
+        crossRes.value.asOfDateStr,
+        crossRes.value.fetchedAtMs,
+        null
+      );
+    } else if (!this.crossAssetFile && this.krakenGoldDaily.length === 0) {
+      this.setHealth(
+        'crossAsset',
+        'OFFLINE',
+        'DAILY',
+        'CROSS-ASSET PENDING',
+        'FREE',
+        todayDateUtc(),
+        0,
+        'SNAPSHOT UNAVAILABLE'
+      );
+    }
+
+    this.recomputeInstitutionalPillars();
+    this.emitState();
+    this.schedulePersistCache();
+  }
+
+  // ===========================================================================
+  // 2. HISTORICAL DAILY BTC/USD PIPELINE (COINMETRICS + KRAKEN OHLCV PRIMARY)
   // ===========================================================================
 
   private async fetchHistory(gen: number): Promise<void> {
-    // Run primary full-history (Blockchain.com) and primary recent OHLCV (Kraken 721d) in parallel
-    const [bcRes, krakenRes] = await Promise.allSettled([
-      this.fetchBlockchainHistory(gen),
+    // CoinMetrics Community (HTTP 200, CORS: *, back to 2010-07-18) + Kraken 721d OHLCV run FIRST;
+    // Blockchain.com is strictly a secondary fallback (avoids 503 no-CORS console noise).
+    const [cmRes, krakenRes] = await Promise.allSettled([
+      this.fetchCoinMetricsHistory(gen),
       this.fetchKrakenOhlc(gen),
     ]);
     if (!this.started || this.generation !== gen) return;
 
     let baseCandles: RawDailyCandle[] =
-      bcRes.status === 'fulfilled' && bcRes.value.length > 500 ? bcRes.value : [];
-    let baseLabel = baseCandles.length > 0 ? 'BLOCKCHAIN.COM' : '';
+      cmRes.status === 'fulfilled' && cmRes.value.length > 500 ? cmRes.value : [];
+    let baseLabel = baseCandles.length > 0 ? 'COINMETRICS' : '';
 
-    // Full-history fallback #1: CoinMetrics Community API (5,985+ days back to 2010)
     if (baseCandles.length === 0) {
       try {
-        const cm = await this.fetchCoinMetricsHistory(gen);
-        if (cm.length > 500) {
-          baseCandles = cm;
-          baseLabel = 'COINMETRICS';
+        const bc = await this.fetchBlockchainHistory(gen);
+        if (bc.length > 500) {
+          baseCandles = bc;
+          baseLabel = 'BLOCKCHAIN.COM';
         }
       } catch {
         // Proceed to OHLC fallbacks
@@ -782,7 +1171,6 @@ export class BtcFeedService {
       krakenRes.status === 'fulfilled' && krakenRes.value.length > 50 ? krakenRes.value : [];
     let recentLabel = recentOhlc.length > 0 ? 'KRAKEN' : '';
 
-    // Recent OHLCV fallbacks if Kraken failed: Bitstamp 1000d -> Coinbase 300d
     if (recentOhlc.length === 0) {
       try {
         const bs = await this.fetchBitstampOhlc(gen);
@@ -805,25 +1193,25 @@ export class BtcFeedService {
     }
 
     if (baseCandles.length === 0 && recentOhlc.length === 0) {
-      // All live history feeds failed — keep cached live data if present, else explicitly mark OFFLINE ARCHIVE
       if (this.isArchiveFallback) {
-        this.setHealth('history', 'OFFLINE', 'OFFLINE ARCHIVE', 0, 'ALL HISTORY FEEDS UNREACHABLE');
-        this.emitState();
-      } else {
-        this.setHealth('history', 'STALE', `${this.historySource} (CACHED)`, this.state.health.history.lastUpdatedMs, 'REFRESH FAILED');
+        this.setHealth(
+          'history',
+          'OFFLINE',
+          'DAILY',
+          'OFFLINE ARCHIVE',
+          'FREE',
+          todayDateUtc(),
+          0,
+          'ALL HISTORY FEEDS UNREACHABLE'
+        );
         this.emitState();
       }
       return;
     }
 
-    // Merge recent true OHLCV candles on top of full-history daily series by UTC date
     const mergedMap = new Map<string, RawDailyCandle>();
-    for (let i = 0; i < baseCandles.length; i++) {
-      mergedMap.set(baseCandles[i].dateStr, baseCandles[i]);
-    }
-    for (let i = 0; i < recentOhlc.length; i++) {
-      mergedMap.set(recentOhlc[i].dateStr, recentOhlc[i]);
-    }
+    for (const c of baseCandles) mergedMap.set(c.dateStr, c);
+    for (const c of recentOhlc) mergedMap.set(c.dateStr, c);
 
     const merged = Array.from(mergedMap.values()).sort((a, b) => a.timestampSec - b.timestampSec);
     this.rawCandles = merged;
@@ -831,15 +1219,23 @@ export class BtcFeedService {
     this.historySource =
       baseLabel && recentLabel ? `${baseLabel} + ${recentLabel}` : baseLabel || recentLabel;
 
-    // Seed spot price if live spot hasn't ticked yet
     const latestClose = merged[merged.length - 1]?.close ?? 0;
     if (this.state.spot.lastTickMs === 0 && latestClose > 0) {
       this.state.spot.price = latestClose;
       this.recomputeDerivedSpotFields();
     }
 
-    this.setHealth('history', 'LIVE', this.historySource, Date.now(), null);
-    this.rebuildIndicatorsAndMetrics(true);
+    this.setHealth(
+      'history',
+      'LIVE',
+      'DAILY',
+      this.historySource,
+      'FREE',
+      merged[merged.length - 1]?.dateStr ?? todayDateUtc(),
+      Date.now(),
+      null
+    );
+    this.rebuildAllComputedState(true);
     this.state.isInitialHydrated = true;
     this.emitState();
     this.schedulePersistCache();
@@ -853,8 +1249,7 @@ export class BtcFeedService {
     );
     if (!Array.isArray(data?.values)) return [];
     const out: RawDailyCandle[] = [];
-    for (let i = 0; i < data.values.length; i++) {
-      const pt = data.values[i];
+    for (const pt of data.values) {
       const ts = num(pt?.x, 0);
       const price = num(pt?.y, 0);
       if (ts > 1_260_000_000 && price > 0) {
@@ -879,8 +1274,7 @@ export class BtcFeedService {
     const rows = data?.result?.XXBTZUSD ?? data?.result?.XBTUSD;
     if (!Array.isArray(rows)) return [];
     const out: RawDailyCandle[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
+    for (const r of rows) {
       const ts = num(r[0], 0);
       const open = num(r[1], 0);
       const high = num(r[2], 0);
@@ -909,8 +1303,7 @@ export class BtcFeedService {
     }>(URL_COINMETRICS_HISTORY, gen, 14_000);
     if (!Array.isArray(data?.data)) return [];
     const out: RawDailyCandle[] = [];
-    for (let i = 0; i < data.data.length; i++) {
-      const row = data.data[i];
+    for (const row of data.data) {
       const price = num(row?.PriceUSD, 0);
       const ms = row?.time ? Date.parse(row.time) : Number.NaN;
       if (Number.isFinite(ms) && price > 0) {
@@ -945,8 +1338,7 @@ export class BtcFeedService {
     const rows = data?.data?.ohlc;
     if (!Array.isArray(rows)) return [];
     const out: RawDailyCandle[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
+    for (const r of rows) {
       const ts = num(r.timestamp, 0);
       const close = num(r.close, 0);
       if (ts > 0 && close > 0) {
@@ -965,15 +1357,13 @@ export class BtcFeedService {
   }
 
   private async fetchCoinbaseCandles(gen: number): Promise<RawDailyCandle[]> {
-    // Schema: [timeSec, low, high, open, close, volBtc] descending
     const rows = await this.fetchJson<Array<[number, number, number, number, number, number]>>(
       URL_COINBASE_CANDLES,
       gen
     );
     if (!Array.isArray(rows)) return [];
     const out: RawDailyCandle[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
+    for (const r of rows) {
       const ts = num(r[0], 0);
       const low = num(r[1], 0);
       const high = num(r[2], 0);
@@ -996,7 +1386,7 @@ export class BtcFeedService {
   }
 
   // ===========================================================================
-  // B. LIVE SPOT WEBSOCKET CASCADE (COINBASE -> KRAKEN V2 -> BITSTAMP)
+  // 3. LIVE SPOT WEBSOCKET CASCADE + SPOT/GOLD REST FALLBACK
   // ===========================================================================
 
   private connectSpotWs(gen: number): void {
@@ -1006,11 +1396,7 @@ export class BtcFeedService {
 
     const provider = SPOT_WS_PROVIDERS[this.spotWsProviderIdx % SPOT_WS_PROVIDERS.length];
     const url =
-      provider === 'COINBASE'
-        ? WS_COINBASE
-        : provider === 'KRAKEN'
-          ? WS_KRAKEN
-          : WS_BITSTAMP;
+      provider === 'COINBASE' ? WS_COINBASE : provider === 'KRAKEN' ? WS_KRAKEN : WS_BITSTAMP;
 
     if (this.state.spot.wsStatus !== 'POLLING') {
       this.state.spot = {
@@ -1068,35 +1454,24 @@ export class BtcFeedService {
       if (!this.started || this.generation !== gen || this.spotWs !== ws) return;
       try {
         const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
-        if (provider === 'COINBASE') {
-          this.handleCoinbaseWsMessage(msg);
-        } else if (provider === 'KRAKEN') {
-          this.handleKrakenWsMessage(msg);
-        } else {
-          this.handleBitstampWsMessage(msg);
-        }
+        if (provider === 'COINBASE') this.handleCoinbaseWsMessage(msg);
+        else if (provider === 'KRAKEN') this.handleKrakenWsMessage(msg);
+        else this.handleBitstampWsMessage(msg);
       } catch {
-        // Ignore malformed WS frame
+        // Ignore malformed frame
       }
     };
 
     ws.onerror = () => {
-      // onclose will trigger fallback & reconnect
+      // Handled in onclose
     };
 
     ws.onclose = () => {
-      if (this.spotWs === ws) {
-        this.spotWs = null;
-      }
+      if (this.spotWs === ws) this.spotWs = null;
       if (!this.started || this.generation !== gen) return;
-      // Rotate to next WS provider on failure
       this.spotWsProviderIdx = (this.spotWsProviderIdx + 1) % SPOT_WS_PROVIDERS.length;
       if (this.state.spot.lastTickMs > 0) {
-        this.state.spot = {
-          ...this.state.spot,
-          wsStatus: 'POLLING',
-          wsSource: 'REST POLLING',
-        };
+        this.state.spot = { ...this.state.spot, wsStatus: 'POLLING', wsSource: 'REST POLLING' };
       }
       this.scheduleSpotWsReconnect(gen);
     };
@@ -1104,9 +1479,7 @@ export class BtcFeedService {
 
   private scheduleSpotWsReconnect(gen: number): void {
     if (!this.started || this.generation !== gen) return;
-    if (this.spotWsReconnectTimer !== null) {
-      window.clearTimeout(this.spotWsReconnectTimer);
-    }
+    if (this.spotWsReconnectTimer !== null) window.clearTimeout(this.spotWsReconnectTimer);
     const delay = this.spotWsBackoffMs;
     this.spotWsBackoffMs = Math.min(20_000, Math.round(this.spotWsBackoffMs * 1.7));
     this.spotWsReconnectTimer = window.setTimeout(() => {
@@ -1128,7 +1501,17 @@ export class BtcFeedService {
     const sideRaw = String(msg.side ?? '').toLowerCase();
     const side: 'BUY' | 'SELL' | 'UNKNOWN' =
       sideRaw === 'buy' ? 'BUY' : sideRaw === 'sell' ? 'SELL' : 'UNKNOWN';
-    const change24hPct = open24h > 0 ? ((price - open24h) / open24h) * 100 : this.state.spot.change24hPct;
+    const change24hPct =
+      open24h > 0 ? ((price - open24h) / open24h) * 100 : this.state.spot.change24hPct;
+
+    // Keep live Coinbase quote fresh for Coinbase Premium calculation!
+    if (this.offshoreQuote) {
+      this.offshoreQuote = {
+        ...this.offshoreQuote,
+        coinbasePrice: price,
+        coinbaseTsMs: Date.now(),
+      };
+    }
 
     this.applySpotTick({
       price,
@@ -1145,12 +1528,9 @@ export class BtcFeedService {
   }
 
   private handleKrakenWsMessage(msg: Record<string, unknown>): void {
-    if (msg.channel !== 'ticker') return;
-    const items = msg.data;
-    if (!Array.isArray(items)) return;
-
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i] as Record<string, unknown>;
+    if (msg.channel !== 'ticker' || !Array.isArray(msg.data)) return;
+    for (const rawItem of msg.data) {
+      const item = rawItem as Record<string, unknown>;
       const sym = String(item.symbol ?? '');
       const last = num(item.last, 0);
       if (last <= 0) continue;
@@ -1158,7 +1538,7 @@ export class BtcFeedService {
       if (sym === 'PAXG/USD') {
         this.state.spot.goldPriceUsd = last;
         this.recomputeDerivedSpotFields();
-        this.setHealth('gold', 'LIVE', 'KRAKEN PAXG WS', Date.now(), null);
+        this.setHealth('gold', 'LIVE', 'LIVE_WS', 'KRAKEN PAXG WS', 'FREE', todayDateUtc(), Date.now(), null);
         continue;
       }
 
@@ -1264,22 +1644,20 @@ export class BtcFeedService {
     };
 
     this.recomputeDerivedSpotFields();
-    this.setHealth('spot', 'LIVE', input.wsSource, now, null);
+    this.setHealth(
+      'spot',
+      'LIVE',
+      input.wsStatus === 'LIVE' ? 'LIVE_WS' : 'INTRADAY',
+      input.wsSource,
+      'FREE',
+      todayDateUtc(),
+      now,
+      null
+    );
 
-    // Update corporate treasury USD valuations live with spot price
-    if (this.state.treasuries.entries.length > 0) {
-      this.state.treasuries = buildTreasurySummary(
-        this.state.treasuries.entries,
-        input.price,
-        this.state.treasuries.isLive,
-        this.state.treasuries.sourceLabel,
-        this.state.treasuries.asOfDate
-      );
-    }
-
-    // Throttle full metrics snapshot recomputation to max ~2 Hz during rapid WS ticks
+    // Throttle heavy metrics + composite regime recompute to max 2 Hz during high-frequency WS ticks
     if (now - this.lastMetricsRecomputeMs >= 500) {
-      this.recomputeMetricsOnly();
+      this.recomputeMetricsAndRegime(false);
     }
 
     if (dir !== 0 || input.wsStatus === 'LIVE') {
@@ -1308,11 +1686,7 @@ export class BtcFeedService {
     this.state.spot.satsPerDollar = Math.round(100_000_000 / price);
   }
 
-  // ===========================================================================
-  // C. SPOT + GOLD + ETH/BTC REST POLLING FALLBACK
-  // ===========================================================================
-
-  private async fetchSpotAndMacroRest(gen: number): Promise<void> {
+  private async fetchSpotAndGoldRest(gen: number): Promise<void> {
     const [krakenRes, goldRes] = await Promise.allSettled([
       this.fetchJson<{
         result?: Record<
@@ -1326,20 +1700,17 @@ export class BtcFeedService {
 
     const now = Date.now();
     let gotSpot = false;
-    let gotEthBtc = false;
     let gotGold = false;
 
-    // 1. Gold primary (gold-api.com XAU)
     if (goldRes.status === 'fulfilled') {
       const xau = num(goldRes.value?.price, 0);
       if (xau > 500) {
         this.state.spot.goldPriceUsd = xau;
-        this.setHealth('gold', 'LIVE', 'GOLD-API XAU', now, null);
+        this.setHealth('gold', 'LIVE', 'INTRADAY', 'GOLD-API XAU', 'FREE', todayDateUtc(), now, null);
         gotGold = true;
       }
     }
 
-    // 2. Kraken Ticker batch (BTC/USD + PAXG/USD + ETH/BTC in a single call!)
     if (krakenRes.status === 'fulfilled' && krakenRes.value?.result) {
       const res = krakenRes.value.result;
       const btc = res.XXBTZUSD ?? res.XBTUSD;
@@ -1352,8 +1723,8 @@ export class BtcFeedService {
         const vwap = num(btc.p?.[1], price);
         if (price > 0) {
           gotSpot = true;
-          const change24hPct = open > 0 ? ((price - open) / open) * 100 : this.state.spot.change24hPct;
-          // Only overwrite price/status if WS isn't currently LIVE; otherwise just hydrate 24h range/vol
+          const change24hPct =
+            open > 0 ? ((price - open) / open) * 100 : this.state.spot.change24hPct;
           if (this.state.spot.wsStatus !== 'LIVE') {
             this.applySpotTick({
               price,
@@ -1377,27 +1748,17 @@ export class BtcFeedService {
         }
       }
 
-      const eth = res.XETHXXBT ?? res.ETHXBT;
-      if (eth) {
-        const ethBtc = num(eth.c?.[0], 0);
-        if (ethBtc > 0) {
-          this.state.spot.ethBtc = ethBtc;
-          gotEthBtc = true;
-        }
-      }
-
       const paxg = res.PAXGUSD;
       if (!gotGold && paxg) {
         const paxgPrice = num(paxg.c?.[0], 0);
         if (paxgPrice > 500) {
           this.state.spot.goldPriceUsd = paxgPrice;
-          this.setHealth('gold', 'LIVE', 'KRAKEN PAXG', now, null);
+          this.setHealth('gold', 'LIVE', 'INTRADAY', 'KRAKEN PAXG', 'FREE', todayDateUtc(), now, null);
           gotGold = true;
         }
       }
     }
 
-    // 3. Fallbacks if Kraken didn't give spot or ETH/BTC
     if (!gotSpot && this.state.spot.wsStatus !== 'LIVE') {
       try {
         const cb = await this.fetchJson<{
@@ -1474,36 +1835,22 @@ export class BtcFeedService {
       if (!this.started || this.generation !== gen) return;
     }
 
-    if (!gotEthBtc) {
-      try {
-        const ethCb = await this.fetchJson<{ price?: string }>(URL_COINBASE_ETHBTC, gen);
-        const val = num(ethCb?.price, 0);
-        if (val > 0) {
-          this.state.spot.ethBtc = val;
-        }
-      } catch {
-        // Non-critical
-      }
-      if (!this.started || this.generation !== gen) return;
-    }
-
-    if (!gotGold && this.state.spot.goldPriceUsd === null) {
-      this.setHealth('gold', 'OFFLINE', 'UNAVAILABLE', 0, 'GOLD API UNREACHABLE');
-    }
-
     if (!gotSpot && this.state.spot.wsStatus !== 'LIVE' && this.state.spot.lastTickMs === 0) {
       this.state.spot.wsStatus = 'OFFLINE';
       this.state.spot.wsSource = 'OFFLINE ARCHIVE';
-      this.setHealth('spot', 'OFFLINE', 'OFFLINE ARCHIVE', 0, 'SPOT FEEDS UNREACHABLE');
+      this.setHealth('spot', 'OFFLINE', 'LIVE_WS', 'OFFLINE ARCHIVE', 'FREE', todayDateUtc(), 0, 'UNREACHABLE');
     }
 
     this.recomputeDerivedSpotFields();
+    if (gotGold) {
+      this.recomputeInstitutionalPillars();
+    }
     this.emitState();
     this.schedulePersistCache();
   }
 
   // ===========================================================================
-  // D. MEMPOOL.SPACE LIVE WEBSOCKET + REST
+  // 4. MEMPOOL.SPACE LIVE WEBSOCKET + 1Y HASH RIBBONS REST
   // ===========================================================================
 
   private connectMempoolWs(gen: number): void {
@@ -1548,9 +1895,7 @@ export class BtcFeedService {
     };
 
     ws.onclose = () => {
-      if (this.mempoolWs === ws) {
-        this.mempoolWs = null;
-      }
+      if (this.mempoolWs === ws) this.mempoolWs = null;
       if (!this.started || this.generation !== gen) return;
       this.scheduleMempoolWsReconnect(gen);
     };
@@ -1558,9 +1903,7 @@ export class BtcFeedService {
 
   private scheduleMempoolWsReconnect(gen: number): void {
     if (!this.started || this.generation !== gen) return;
-    if (this.mempoolWsReconnectTimer !== null) {
-      window.clearTimeout(this.mempoolWsReconnectTimer);
-    }
+    if (this.mempoolWsReconnectTimer !== null) window.clearTimeout(this.mempoolWsReconnectTimer);
     const delay = this.mempoolWsBackoffMs;
     this.mempoolWsBackoffMs = Math.min(30_000, Math.round(this.mempoolWsBackoffMs * 1.7));
     this.mempoolWsReconnectTimer = window.setTimeout(() => {
@@ -1613,30 +1956,28 @@ export class BtcFeedService {
     const now = Date.now();
     let changed = false;
 
-    // Initial confirmed blocks array (NOTE: Mempool.space WS sends oldest-first/ascending!)
     if (Array.isArray(msg.blocks)) {
       const parsed: ConfirmedBlockInfo[] = [];
-      for (let i = 0; i < msg.blocks.length; i++) {
-        const b = this.parseConfirmedBlock(msg.blocks[i] as Record<string, unknown>);
+      for (const raw of msg.blocks) {
+        const b = this.parseConfirmedBlock(raw as Record<string, unknown>);
         if (b) parsed.push(b);
       }
       const merged = mergeConfirmedBlocks(this.state.mempool.confirmedBlocks, parsed);
       if (merged.length > 0) {
         const prevHeight = this.state.lastBlockDetectedHeight;
-        const tipBlock = merged[0];
+        const tip = merged[0];
         this.state.mempool.confirmedBlocks = merged;
-        this.state.mempool.blockHeight = Math.max(this.state.mempool.blockHeight, tipBlock.height);
-        if (prevHeight > 0 && tipBlock.height > prevHeight) {
-          this.state.lastBlockDetectedHeight = tipBlock.height;
-          this.events.onNewBlockMined?.(tipBlock);
+        this.state.mempool.blockHeight = Math.max(this.state.mempool.blockHeight, tip.height);
+        if (prevHeight > 0 && tip.height > prevHeight) {
+          this.state.lastBlockDetectedHeight = tip.height;
+          this.events.onNewBlockMined?.(tip);
         } else if (prevHeight === 0) {
-          this.state.lastBlockDetectedHeight = tipBlock.height;
+          this.state.lastBlockDetectedHeight = tip.height;
         }
         changed = true;
       }
     }
 
-    // Live single NEWLY MINED block!
     if (msg.block && typeof msg.block === 'object') {
       const newBlock = this.parseConfirmedBlock(msg.block as Record<string, unknown>);
       if (newBlock) {
@@ -1655,7 +1996,6 @@ export class BtcFeedService {
       }
     }
 
-    // Live projected mempool blocks
     if (Array.isArray(msg['mempool-blocks'])) {
       const proj = this.parseProjectedBlocks(msg['mempool-blocks']);
       if (proj.length > 0) {
@@ -1664,7 +2004,6 @@ export class BtcFeedService {
       }
     }
 
-    // Live mempool aggregate stats
     if (msg.mempoolInfo && typeof msg.mempoolInfo === 'object') {
       const mi = msg.mempoolInfo as Record<string, unknown>;
       const txCount = Math.floor(num(mi.size, 0));
@@ -1678,7 +2017,6 @@ export class BtcFeedService {
       }
     }
 
-    // Live recommended fees
     if (msg.fees && typeof msg.fees === 'object') {
       const f = msg.fees as Record<string, unknown>;
       const fastest = num(f.fastestFee, 0);
@@ -1694,67 +2032,33 @@ export class BtcFeedService {
       }
     }
 
-    // Live difficulty adjustment
     if (msg.da && typeof msg.da === 'object') {
       this.applyDifficultyPayload(msg.da as Record<string, unknown>);
       changed = true;
     }
 
     if (changed) {
-      this.backfillMempoolAggregateFromBlocks();
       this.state.mempool.isLive = true;
       this.state.mempool.lastUpdatedMs = now;
-      this.setHealth('mempool', 'LIVE', 'MEMPOOL.SPACE WS', now, null);
+      this.setHealth('mempool', 'LIVE', 'LIVE_WS', 'MEMPOOL.SPACE WS', 'FREE', todayDateUtc(), now, null);
       this.recomputeDerivedSpotFields();
-      this.recomputeMetricsOnly();
+      this.recomputeMetricsAndRegime(false);
       this.emitState();
     }
   }
 
   private applyDifficultyPayload(da: Record<string, unknown>): void {
-    const progressPct = num(da.progressPercent, this.state.mempool.difficulty.progressPct);
-    const estimatedRetargetPct = num(
-      da.difficultyChange,
-      this.state.mempool.difficulty.estimatedRetargetPct
-    );
-    const remainingBlocks = Math.floor(
-      num(da.remainingBlocks, this.state.mempool.difficulty.remainingBlocks)
-    );
-    const remainingTimeMs = num(da.remainingTime, this.state.mempool.difficulty.remainingTimeMs);
-    const avgBlockTimeMs = num(da.timeAvg, this.state.mempool.difficulty.avgBlockTimeMs);
-    const previousRetargetPct = num(
-      da.previousRetarget,
-      this.state.mempool.difficulty.previousRetargetPct
-    );
-    const nextRetargetHeight = Math.floor(
-      num(da.nextRetargetHeight, this.state.mempool.difficulty.nextRetargetHeight)
-    );
+    const prev = this.state.mempool.difficulty;
+    const avgMs = num(da.timeAvg, prev.avgBlockTimeMs);
     this.state.mempool.difficulty = {
-      progressPct,
-      estimatedRetargetPct,
-      remainingBlocks,
-      remainingTimeMs,
-      avgBlockTimeMs: avgBlockTimeMs > 60_000 ? avgBlockTimeMs : 600_000,
-      previousRetargetPct,
-      nextRetargetHeight,
+      progressPct: num(da.progressPercent, prev.progressPct),
+      estimatedRetargetPct: num(da.difficultyChange, prev.estimatedRetargetPct),
+      remainingBlocks: Math.floor(num(da.remainingBlocks, prev.remainingBlocks)),
+      remainingTimeMs: num(da.remainingTime, prev.remainingTimeMs),
+      avgBlockTimeMs: avgMs > 60_000 ? avgMs : 600_000,
+      previousRetargetPct: num(da.previousRetarget, prev.previousRetargetPct),
+      nextRetargetHeight: Math.floor(num(da.nextRetargetHeight, prev.nextRetargetHeight)),
     };
-  }
-
-  private backfillMempoolAggregateFromBlocks(): void {
-    if (this.state.mempool.mempoolTxCount > 0 || this.state.mempool.mempoolBlocks.length === 0) {
-      return;
-    }
-    let txs = 0;
-    let vsize = 0;
-    let feesSats = 0;
-    for (const b of this.state.mempool.mempoolBlocks) {
-      txs += b.nTx;
-      vsize += b.blockVSize;
-      feesSats += b.totalFeesSats;
-    }
-    this.state.mempool.mempoolTxCount = txs;
-    this.state.mempool.mempoolVsizeMb = Math.round((vsize / 1_000_000) * 100) / 100;
-    this.state.mempool.mempoolTotalFeesBtc = Math.round((feesSats / 1e8) * 10000) / 10000;
   }
 
   private async fetchMempoolRest(gen: number): Promise<void> {
@@ -1791,21 +2095,21 @@ export class BtcFeedService {
 
     if (blocksRes.status === 'fulfilled' && Array.isArray(blocksRes.value)) {
       const parsed: ConfirmedBlockInfo[] = [];
-      for (let i = 0; i < blocksRes.value.length; i++) {
-        const b = this.parseConfirmedBlock(blocksRes.value[i]);
+      for (const raw of blocksRes.value) {
+        const b = this.parseConfirmedBlock(raw);
         if (b) parsed.push(b);
       }
       const merged = mergeConfirmedBlocks(this.state.mempool.confirmedBlocks, parsed);
       if (merged.length > 0) {
         const prevHeight = this.state.lastBlockDetectedHeight;
-        const tipBlock = merged[0];
+        const tip = merged[0];
         this.state.mempool.confirmedBlocks = merged;
-        this.state.mempool.blockHeight = Math.max(this.state.mempool.blockHeight, tipBlock.height);
-        if (prevHeight > 0 && tipBlock.height > prevHeight) {
-          this.state.lastBlockDetectedHeight = tipBlock.height;
-          this.events.onNewBlockMined?.(tipBlock);
+        this.state.mempool.blockHeight = Math.max(this.state.mempool.blockHeight, tip.height);
+        if (prevHeight > 0 && tip.height > prevHeight) {
+          this.state.lastBlockDetectedHeight = tip.height;
+          this.events.onNewBlockMined?.(tip);
         } else if (prevHeight === 0) {
-          this.state.lastBlockDetectedHeight = tipBlock.height;
+          this.state.lastBlockDetectedHeight = tip.height;
         }
         anySuccess = true;
       }
@@ -1815,9 +2119,7 @@ export class BtcFeedService {
       const tip = Number.parseInt(tipRes.value.trim(), 10);
       if (Number.isFinite(tip) && tip > 800_000) {
         this.state.mempool.blockHeight = Math.max(this.state.mempool.blockHeight, tip);
-        if (this.state.lastBlockDetectedHeight === 0) {
-          this.state.lastBlockDetectedHeight = tip;
-        }
+        if (this.state.lastBlockDetectedHeight === 0) this.state.lastBlockDetectedHeight = tip;
         anySuccess = true;
       }
     }
@@ -1853,14 +2155,9 @@ export class BtcFeedService {
         this.state.mempool.hashrateEh = curEh > 1 ? curEh : ribbons.latestEh;
         gotHashrate = true;
         anySuccess = true;
-      } else if (curEh > 1) {
-        this.state.mempool.hashrateEh = curEh;
-        gotHashrate = true;
-        anySuccess = true;
       }
     }
 
-    // Hashrate fallback: Blockchain.com 2Y hashrate chart (TH/s -> /1e6 for EH/s)
     if (!gotHashrate && this.state.mempool.hashrateHistory.length === 0) {
       try {
         const bcHash = await this.fetchJson<{ values?: Array<{ x?: number; y?: number }> }>(
@@ -1883,244 +2180,51 @@ export class BtcFeedService {
           }
         }
       } catch {
-        // Non-critical fallback
+        // Non-critical
       }
       if (!this.started || this.generation !== gen) return;
     }
 
     if (anySuccess) {
-      this.backfillMempoolAggregateFromBlocks();
       this.state.mempool.isLive = true;
       this.state.mempool.lastUpdatedMs = now;
       const src =
         this.mempoolWs && this.mempoolWs.readyState === WebSocket.OPEN
           ? 'MEMPOOL.SPACE WS'
           : 'MEMPOOL.SPACE REST';
-      this.setHealth('mempool', 'LIVE', src, now, null);
+      this.setHealth('mempool', 'LIVE', 'LIVE_WS', src, 'FREE', todayDateUtc(), now, null);
       this.recomputeDerivedSpotFields();
-      this.recomputeMetricsOnly();
+      this.recomputeMetricsAndRegime(false);
       this.emitState();
       this.schedulePersistCache();
-    } else if (!this.state.mempool.isLive) {
-      this.setHealth('mempool', 'OFFLINE', 'MEMPOOL UNAVAILABLE', 0, 'MEMPOOL.SPACE UNREACHABLE');
-      this.emitState();
     }
   }
 
   // ===========================================================================
-  // E. FEAR & GREED INDEX (ALTERNATIVE.ME)
+  // 5. UNIFIED RECOMPUTE PIPELINE (ALL 5 TABS + COMPOSITE REGIME)
   // ===========================================================================
 
-  private async fetchFearGreed(gen: number): Promise<void> {
-    try {
-      const json = await this.fetchJson<{
-        data?: Array<{ value?: string; value_classification?: string; timestamp?: string }>;
-      }>(URL_FNG, gen);
-      if (!Array.isArray(json?.data) || json.data.length === 0) return;
+  private rebuildAllComputedState(suppressAlerts: boolean): void {
+    const mvrvOverlay =
+      this.onchainFlowsFile?.onchain.tier === 'PAID_KEY' &&
+      this.onchainFlowsFile.onchain.mvrv.length > 0
+        ? this.onchainFlowsFile.onchain.mvrv
+        : this.coinMetricsMvrv?.mvrvHistory ?? this.onchainFlowsFile?.onchain.mvrv;
 
-      const chrono: FearGreedPoint[] = [];
-      for (let i = json.data.length - 1; i >= 0; i--) {
-        const item = json.data[i];
-        const value = Math.max(0, Math.min(100, Math.round(num(item.value, -1))));
-        const ts = Math.floor(num(item.timestamp, 0));
-        if (value >= 0 && ts > 0) {
-          chrono.push({
-            timestampSec: ts,
-            dateStr: formatDateUtc(ts),
-            value,
-            label: String(item.value_classification ?? 'Neutral'),
-          });
-        }
-      }
-      if (chrono.length === 0) return;
+    this.state.history = computeDailyIndicators(this.rawCandles, {
+      mvrv: mvrvOverlay,
+      sthRealizedPrice: this.onchainFlowsFile?.onchain.sthRealizedPrice,
+      sthSopr: this.onchainFlowsFile?.onchain.sthSopr,
+    });
 
-      const latest = chrono[chrono.length - 1];
-      const prevDay = chrono.length >= 2 ? chrono[chrono.length - 2].value : null;
-      const prevWeek = chrono.length >= 8 ? chrono[chrono.length - 8].value : null;
-      const now = Date.now();
-
-      this.state.fearGreed = {
-        value: latest.value,
-        label: latest.label,
-        prevDayValue: prevDay,
-        prevWeekValue: prevWeek,
-        history30d: chrono.slice(Math.max(0, chrono.length - 30)),
-        history365d: chrono,
-        isLive: true,
-        lastUpdatedMs: now,
-      };
-      this.setHealth('fng', 'LIVE', 'ALTERNATIVE.ME', now, null);
-
-      // Re-attach aligned Fear & Greed values onto daily candle points for the FNG oscillator!
-      if (this.state.history.length > 0) {
-        const fngMap = new Map<string, number>();
-        for (const p of chrono) fngMap.set(p.dateStr, p.value);
-        this.state.history = this.state.history.map((pt) => {
-          const v = fngMap.get(pt.dateStr);
-          return v !== undefined ? { ...pt, fngValue: v } : pt;
-        });
-      }
-
-      this.recomputeMetricsOnly();
-      this.emitState();
-      this.schedulePersistCache();
-    } catch (err) {
-      if (!this.started || this.generation !== gen) return;
-      if (!this.state.fearGreed.isLive) {
-        this.setHealth(
-          'fng',
-          'OFFLINE',
-          'FNG UNAVAILABLE',
-          0,
-          err instanceof Error ? err.message : 'ERROR'
-        );
-        this.emitState();
-      }
-    }
+    this.recomputeMetricsAndRegime(suppressAlerts);
   }
 
-  // ===========================================================================
-  // F. COINGECKO GLOBAL DOMINANCE & CORPORATE TREASURIES (RATE-LIMIT GUARDED)
-  // ===========================================================================
-
-  private async fetchCoinGeckoGlobalAndTreasuries(gen: number, force: boolean): Promise<void> {
-    const now = Date.now();
-    const elapsed = now - this.lastCoingeckoFetchMs;
-    const minWait = force ? 30_000 : COINGECKO_MIN_INTERVAL_MS;
-    if (
-      elapsed < minWait &&
-      this.state.spot.btcDominance !== null &&
-      this.state.treasuries.isLive
-    ) {
-      return;
-    }
-
-    const [globalRes, treasuriesRes] = await Promise.allSettled([
-      this.fetchJson<{
-        data?: { market_cap_percentage?: { btc?: number } };
-      }>(URL_COINGECKO_GLOBAL, gen),
-      this.fetchJson<{
-        companies?: Array<{
-          name?: string;
-          symbol?: string;
-          country?: string;
-          total_holdings?: number;
-          total_entry_value_usd?: number;
-          total_current_value_usd?: number;
-        }>;
-      }>(URL_COINGECKO_TREASURIES, gen),
-    ]);
-    if (!this.started || this.generation !== gen) return;
-
-    let anyCgOk = false;
-    const fetchedAt = Date.now();
-
-    if (globalRes.status === 'fulfilled') {
-      const dom = num(globalRes.value?.data?.market_cap_percentage?.btc, 0);
-      if (dom > 1 && dom < 100) {
-        this.state.spot.btcDominance = Math.round(dom * 100) / 100;
-        this.setHealth('global', 'LIVE', 'COINGECKO GLOBAL', fetchedAt, null);
-        anyCgOk = true;
-      }
-    } else if (this.state.spot.btcDominance === null) {
-      this.setHealth('global', 'ERROR', 'COINGECKO LIMITED', 0, 'RATE LIMITED / OFFLINE');
-    }
-
-    if (
-      treasuriesRes.status === 'fulfilled' &&
-      Array.isArray(treasuriesRes.value?.companies) &&
-      treasuriesRes.value.companies.length > 0
-    ) {
-      const todayStr = formatDateUtc(Math.floor(fetchedAt / 1000));
-      const parsed: CorporateTreasuryEntry[] = treasuriesRes.value.companies
-        .map((c) => {
-          const btcHoldings = num(c.total_holdings, 0);
-          const entryRaw = num(c.total_entry_value_usd, 0);
-          return {
-            name: String(c.name ?? 'UNKNOWN'),
-            ticker: String(c.symbol ?? '---').replace(/^[A-Z]+:/, ''),
-            country: String(c.country ?? '--'),
-            btcHoldings,
-            usdValue: btcHoldings * Math.max(1, this.state.spot.price),
-            pctOf21M: (btcHoldings / BTC_MAX_SUPPLY) * 100,
-            entryValueUsd: entryRaw > 0 ? entryRaw : null,
-            isLive: true,
-            asOfDate: todayStr,
-          };
-        })
-        .filter((e) => e.btcHoldings > 0)
-        .sort((a, b) => b.btcHoldings - a.btcHoldings)
-        .slice(0, 15);
-
-      if (parsed.length > 0) {
-        this.state.treasuries = buildTreasurySummary(
-          parsed,
-          this.state.spot.price,
-          true,
-          'COINGECKO LIVE',
-          todayStr
-        );
-        this.setHealth('treasuries', 'LIVE', 'COINGECKO TREASURIES', fetchedAt, null);
-        anyCgOk = true;
-      }
-    } else if (!this.state.treasuries.isLive) {
-      this.state.treasuries = {
-        ...this.state.treasuries,
-        sourceLabel: 'SEC ARCHIVE (2026-03)',
-      };
-      this.setHealth('treasuries', 'STALE', 'SEC ARCHIVE', 0, 'COINGECKO LIMITED');
-    }
-
-    // If gold or ETH/BTC is still missing, try CoinGecko simple price as last-resort backup
-    if (this.state.spot.goldPriceUsd === null || this.state.spot.ethBtc === null) {
-      try {
-        const simple = await this.fetchJson<{
-          bitcoin?: { usd?: number };
-          'pax-gold'?: { usd?: number };
-          ethereum?: { usd?: number };
-        }>(URL_COINGECKO_SIMPLE, gen);
-        if (!this.started || this.generation !== gen) return;
-        const paxgUsd = num(simple?.['pax-gold']?.usd, 0);
-        const btcUsd = num(simple?.bitcoin?.usd, 0);
-        const ethUsd = num(simple?.ethereum?.usd, 0);
-        if (this.state.spot.goldPriceUsd === null && paxgUsd > 500) {
-          this.state.spot.goldPriceUsd = paxgUsd;
-          this.setHealth('gold', 'LIVE', 'COINGECKO PAXG', Date.now(), null);
-          this.recomputeDerivedSpotFields();
-        }
-        if (this.state.spot.ethBtc === null && ethUsd > 0 && btcUsd > 0) {
-          this.state.spot.ethBtc = ethUsd / btcUsd;
-        }
-      } catch {
-        // Non-critical backup
-      }
-    }
-
-    if (anyCgOk) {
-      this.lastCoingeckoFetchMs = fetchedAt;
-      this.schedulePersistCache();
-    }
-    this.emitState();
-  }
-
-  // ===========================================================================
-  // INTERNAL INDICATOR REBUILD & SUBSCRIBER DISPATCH
-  // ===========================================================================
-
-  private rebuildIndicatorsAndMetrics(forceEmitCheck = false): void {
-    this.state.history = computeDailyIndicators(
-      this.rawCandles,
-      this.state.fearGreed.history365d
-    );
-    this.recomputeMetricsOnly(forceEmitCheck);
-  }
-
-  private recomputeMetricsOnly(suppressRiskAlert = false): void {
+  private recomputeMetricsAndRegime(suppressAlerts: boolean): void {
     this.lastMetricsRecomputeMs = Date.now();
     const nextMetrics = computeMetricsSnapshot(
       this.state.history,
       this.state.spot.price,
-      this.state.fearGreed,
       this.state.mempool.blockHeight,
       this.state.mempool.difficulty.avgBlockTimeMs,
       this.isArchiveFallback
@@ -2130,9 +2234,84 @@ export class BtcFeedService {
     const nextZone = nextMetrics.risk.zone;
     this.lastKnownRiskZone = nextZone;
     this.state.metrics = nextMetrics;
+    this.state.spot.change7dPct = nextMetrics.change7dPct;
 
-    if (!suppressRiskAlert && prevZone !== null && prevZone !== nextZone) {
+    this.recomputeInstitutionalPillars(suppressAlerts);
+
+    if (!suppressAlerts && prevZone !== null && prevZone !== nextZone) {
       this.events.onRiskZoneChange?.(prevZone, nextZone, nextMetrics.risk.score);
+    }
+  }
+
+  private recomputeInstitutionalPillars(suppressAlerts = false): void {
+    const circ = computeCirculatingBtcFromHeight(this.state.mempool.blockHeight);
+
+    // Tab 2: Derivatives
+    if (this.derivativesRaw) {
+      this.state.derivatives = computeDerivativesSnapshot(
+        this.derivativesRaw,
+        this.state.spot.marketCap,
+        this.derivativesSource,
+        this.derivativesTier,
+        this.derivativesFetchedMs || Date.now()
+      );
+    }
+
+    // Tab 3: On-Chain & Absorption Flows
+    this.state.onchainFlows = computeOnChainFlowsSnapshot({
+      history: this.state.history,
+      livePrice: this.state.spot.price,
+      dailyIssuanceBtc: this.state.metrics.supply.dailyNewBtc,
+      coinMetricsMvrv: this.coinMetricsMvrv,
+      snapshot: this.onchainFlowsFile,
+      offshoreQuote: this.offshoreQuote,
+      premiumHistory: this.premiumHistory,
+      stablecoins: this.stablecoins,
+      stablecoinsAsOf: this.stablecoinsAsOf,
+      stablecoinsUpdatedMs: this.stablecoinsUpdatedMs,
+    });
+
+    // Tab 4: Macro Plumbing
+    this.state.macroPlumbing = computeMacroPlumbingSnapshot(
+      this.macroFile,
+      this.liveTreasuryNyFed,
+      this.macroSource
+    );
+
+    // Tab 5: Cross-Asset Regimes & Risk Contagion
+    this.state.crossAsset = computeCrossAssetRegimesSnapshot({
+      btcHistory: this.state.history,
+      liveBtcPrice: this.state.spot.price,
+      liveGoldPriceUsd: this.state.spot.goldPriceUsd,
+      circulatingBtc: circ,
+      crossAssetFile: this.crossAssetFile,
+      krakenGoldDaily: this.krakenGoldDaily,
+      frankfurterUsdjpy: this.frankfurterUsdjpy,
+      broadUsdFallback: this.macroFile?.series?.DTWEXBGS ?? [],
+      sourceLabel: this.crossAssetSource,
+    });
+
+    // Tab 1: Composite Regime Score (0-100) + 4 Pillars + 6 Institutional Trigger Lamps
+    const nextRegime = computeCompositeRegime({
+      metrics: this.state.metrics,
+      derivatives: this.state.derivatives,
+      onchainFlows: this.state.onchainFlows,
+      macroPlumbing: this.state.macroPlumbing,
+      crossAsset: this.state.crossAsset,
+      mempool: this.state.mempool,
+    });
+    this.state.regime = nextRegime;
+
+    // Emit audio/UI alert callback when a new institutional stress/opportunity flag activates
+    for (const flag of nextRegime.alerts) {
+      if (flag.active && !this.prevActiveAlertIds.has(flag.id)) {
+        if (!suppressAlerts && this.state.isInitialHydrated) {
+          this.events.onRegimeAlert?.(flag);
+        }
+        this.prevActiveAlertIds.add(flag.id);
+      } else if (!flag.active) {
+        this.prevActiveAlertIds.delete(flag.id);
+      }
     }
   }
 
@@ -2143,7 +2322,7 @@ export class BtcFeedService {
       try {
         listener(snapshot);
       } catch {
-        // Isolate UI listener errors
+        // Isolate subscriber errors
       }
     }
   }
@@ -2159,7 +2338,7 @@ export class BtcFeedService {
         ws.close();
       }
     } catch {
-      // Ignore WebSocket close errors
+      // Ignore close errors
     }
   }
 }

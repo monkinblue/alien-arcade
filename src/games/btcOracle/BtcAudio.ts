@@ -1,5 +1,5 @@
 import type { AudioEngine } from '../../audio/AudioEngine';
-import type { CycleSimGrade, RiskZoneLabel } from './types';
+import type { RiskZoneLabel } from './types';
 
 export type BtcUiClickKind = 'rotary' | 'toggle' | 'tab' | 'confirm';
 
@@ -38,7 +38,7 @@ export class BtcAudio {
   private lastUiClickMs = 0;
   private lastBlockChimeMs = 0;
   private lastRiskAlertMs = 0;
-  private lastSimTradeMs = 0;
+  private lastRegimeAlertMs = 0;
 
   private mounted = false;
   private unsubscribeUnlock: (() => void) | null = null;
@@ -263,41 +263,25 @@ export class BtcAudio {
   }
 
   /**
-   * Tactile allocation switch click + thruster pitch confirmation for Cycle Pilot simulator.
+   * Subtle 1979 Nostromo institutional annunciator pulse when a regime stress/opportunity flag activates.
    */
-  public playSimTradeConfirm(allocPct: number): void {
+  public playRegimeAlert(severity: 'BULLISH' | 'BEARISH' | 'CAUTION'): void {
     if (!this.mounted || this.hostAudio.isMuted()) return;
     const nowMs = performance.now();
-    if (nowMs - this.lastSimTradeMs < 65) return;
+    if (nowMs - this.lastRegimeAlertMs < 4000) return;
     if (!this.ensureGraph() || !this.ctx || !this.sfxInput) return;
 
-    this.lastSimTradeMs = nowMs;
+    this.lastRegimeAlertMs = nowMs;
     const now = this.ctx.currentTime;
-    const norm = Math.max(0, Math.min(1, allocPct / 100));
-    const freq = 420 + norm * 480;
 
-    this.scheduleMechanicalTransient(now, 1520, 310, 0.08, 0.015);
-    this.scheduleBlip(now + 0.012, freq, freq * 1.08, 0.044, 0.065);
-  }
-
-  /**
-   * Mission debrief telemetry cadence when a Cycle Pilot simulation completes.
-   */
-  public playSimDebriefFanfare(grade: CycleSimGrade): void {
-    if (!this.mounted || this.hostAudio.isMuted()) return;
-    if (!this.ensureGraph() || !this.ctx || !this.sfxInput) return;
-
-    const now = this.ctx.currentTime;
-    if (grade === 'S' || grade === 'A') {
-      this.scheduleBlip(now, 523.25, 523.25, 0.065, 0.12);
-      this.scheduleBlip(now + 0.11, 659.25, 659.25, 0.065, 0.12);
-      this.scheduleBlip(now + 0.22, 783.99, 783.99, 0.07, 0.24);
-    } else if (grade === 'B' || grade === 'C') {
-      this.scheduleBlip(now, 440, 440, 0.055, 0.12);
-      this.scheduleBlip(now + 0.13, 554.37, 554.37, 0.055, 0.18);
+    if (severity === 'BEARISH') {
+      this.scheduleBlip(now, 580, 440, 0.055, 0.12);
+      this.scheduleBlip(now + 0.14, 440, 360, 0.055, 0.16);
+    } else if (severity === 'BULLISH') {
+      this.scheduleBlip(now, 493.88, 493.88, 0.05, 0.11);
+      this.scheduleBlip(now + 0.12, 739.99, 739.99, 0.055, 0.18);
     } else {
-      this.scheduleBlip(now, 370, 330, 0.06, 0.16);
-      this.scheduleBlip(now + 0.18, 293.66, 260, 0.06, 0.22);
+      this.scheduleBlip(now, 540, 540, 0.045, 0.13);
     }
   }
 

@@ -1,42 +1,53 @@
+import type {
+  CoinMetricsMvrvPayload,
+  DeribitOptionRawQuote,
+  DerivativesRawPayload,
+  LiveTreasuryAndNyFedPayload,
+  OffshoreSpotQuote,
+  StablecoinSupplyPayload,
+} from './providers/types';
 import {
+  ABOVE_GROUND_GOLD_OZ,
   BTC_GENESIS_TIMESTAMP_SEC,
   BTC_HALVINGS,
   BTC_MAX_SUPPLY,
-  CYCLE_SIM_SCENARIOS,
   NEXT_HALVING_BLOCK,
   type AthSummary,
   type BmsbStatus,
   type BmsbSummary,
   type BtcMetricsSnapshot,
   type BtcTimeframe,
-  type CagrSummary,
+  type CompositeRegimeSummary,
+  type CorrelationMatrix30d,
   type CowenRiskSummary,
-  type CycleEpochSeries,
-  type CycleRoiPoint,
-  type CycleSimAllocPct,
-  type CycleSimGrade,
-  type CycleSimScenarioId,
-  type CycleSimState,
-  type CycleSimWarpSpeed,
+  type CrossAssetRegimesSnapshot,
+  type CrossAssetSnapshotFile,
   type DailyBtcPoint,
-  type DcaBacktestConfig,
-  type DcaBacktestResult,
-  type DcaEquityPoint,
-  type DcaStrategyStats,
-  type FearGreedPoint,
-  type FearGreedSummary,
+  type DateValuePoint,
+  type DerivativesSnapshot,
+  type EtfFlowDailyPoint,
+  type G3BalanceSheetPoint,
   type HashratePoint,
   type HashRibbonStatus,
+  type InstitutionalAlertFlag,
+  type MacroPlumbingSnapshot,
+  type MacroSnapshotFile,
   type MayerSummary,
   type MayerZone,
+  type MempoolSnapshot,
+  type MvrvZone,
+  type NetLiquidityPoint,
+  type OnChainFlowsSnapshot,
+  type OnChainFlowsSnapshotFile,
   type PiCycleSummary,
+  type PillarStance,
   type PuellSummary,
   type PuellZone,
   type RawDailyCandle,
+  type RegimePillarStatus,
+  type RelativeStrengthPoint,
+  type RelativeStrengthSummary,
   type RiskZoneLabel,
-  type SovereignProjectorConfig,
-  type SovereignProjectorResult,
-  type SthBasisSummary,
   type SupplyScarcitySummary,
   type VolatilitySummary,
   type Wma200HeatZone,
@@ -44,7 +55,7 @@ import {
 } from './types';
 
 const DAY_SEC = 86_400;
-// Calibrated live 2010-2026 Cowen quadratic log-regression fallback: ln(Fair(d)) = c0 + c1*ln(d) + c2*ln(d)^2
+const DAY_MS = 86_400_000;
 const DEFAULT_QUAD_C0 = -60.71;
 const DEFAULT_QUAD_C1 = 11.65;
 const DEFAULT_QUAD_C2 = -0.388;
@@ -71,6 +82,59 @@ export function formatDateUtc(timestampSec: number): string {
   return `${y}-${m}-${day}`;
 }
 
+function dateStrToMs(dateStr: string): number {
+  const ms = Date.parse(`${dateStr}T00:00:00Z`);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function mergeDateSeries(
+  base: readonly DateValuePoint[],
+  override: readonly DateValuePoint[]
+): DateValuePoint[] {
+  const map = new Map<string, number>();
+  for (let i = 0; i < base.length; i++) {
+    const p = base[i];
+    if (p && p.date.length === 10 && Number.isFinite(p.value)) {
+      map.set(p.date, p.value);
+    }
+  }
+  for (let i = 0; i < override.length; i++) {
+    const p = override[i];
+    if (p && p.date.length === 10 && Number.isFinite(p.value)) {
+      map.set(p.date, p.value);
+    }
+  }
+  return Array.from(map.entries())
+    .map(([date, value]) => ({ date, value }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+/** Binary search for the latest observation on or before `targetDate`. */
+function lookupOnOrBefore(series: readonly DateValuePoint[], targetDate: string): number | null {
+  if (series.length === 0) return null;
+  if (targetDate < series[0].date) return null;
+  let lo = 0;
+  let hi = series.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (series[mid].date <= targetDate) lo = mid;
+    else hi = mid - 1;
+  }
+  return series[lo].value;
+}
+
+/** Finds value closest to `daysAgo` calendar days before the latest point in `series`. */
+function lookupDaysAgo(series: readonly DateValuePoint[], daysAgo: number): number | null {
+  if (series.length < 2) return null;
+  const lastMs = dateStrToMs(series[series.length - 1].date);
+  const targetStr = formatDateUtc(Math.floor((lastMs - daysAgo * DAY_MS) / 1000));
+  return lookupOnOrBefore(series, targetStr) ?? series[0].value;
+}
+
+// =============================================================================
+// HALVING SUBSIDY & SUPPLY SCARCITY (EXACT 450 BTC/DAY IN EPOCH 4)
+// =============================================================================
+
 export function getBlockSubsidyForTimestamp(timestampSec: number): number {
   if (timestampSec < BTC_HALVINGS[0].timestampSec) return 50;
   if (timestampSec < BTC_HALVINGS[1].timestampSec) return 25;
@@ -86,11 +150,8 @@ export function getBlockSubsidyForHeight(blockHeight: number): number {
   return 50 / Math.pow(2, era);
 }
 
-/**
- * Exact Bitcoin protocol circulating supply computed directly from block height.
- */
 export function computeCirculatingBtcFromHeight(blockHeight: number): number {
-  const h = Math.max(0, Math.floor(Number.isFinite(blockHeight) ? blockHeight : 880_000));
+  const h = Math.max(0, Math.floor(Number.isFinite(blockHeight) ? blockHeight : 900_000));
   let remaining = h;
   let total = 0;
   let subsidy = 50;
@@ -107,7 +168,10 @@ export function computeSupplyScarcity(
   blockHeight: number,
   avgBlockTimeMs = 600_000
 ): SupplyScarcitySummary {
-  const safeHeight = Math.max(840_000, Math.floor(Number.isFinite(blockHeight) ? blockHeight : 890_000));
+  const safeHeight = Math.max(
+    840_000,
+    Math.floor(Number.isFinite(blockHeight) ? blockHeight : 900_000)
+  );
   const safeAvgMs = clamp(avgBlockTimeMs, 300_000, 900_000);
   const currentEpoch = Math.floor(safeHeight / 210_000);
   const currentSubsidyBtc = getBlockSubsidyForHeight(safeHeight);
@@ -139,6 +203,10 @@ export function computeSupplyScarcity(
     estHalvingDateStr: formatDateUtc(estHalvingDateSec),
   };
 }
+
+// =============================================================================
+// ZONE CLASSIFIERS
+// =============================================================================
 
 export function getRiskZoneLabel(score: number): RiskZoneLabel {
   const s = clamp(score, 0, 1);
@@ -173,6 +241,24 @@ export function getWma200HeatZone(monthlyPct: number): Wma200HeatZone {
   if (monthlyPct < 11.0) return 'HOT';
   return 'BLISTERING';
 }
+
+export function getMvrvZone(mvrv: number): MvrvZone {
+  if (mvrv < 1.0) return 'DEEP VALUE';
+  if (mvrv < 1.5) return 'UNDERVALUED';
+  if (mvrv < 2.4) return 'FAIR';
+  if (mvrv <= 3.0) return 'HEATED';
+  return 'CYCLE TOP';
+}
+
+export function getPillarStance(score: number): PillarStance {
+  if (score >= 60) return 'BULLISH';
+  if (score <= 40) return 'BEARISH';
+  return 'NEUTRAL';
+}
+
+// =============================================================================
+// COWEN QUADRATIC LOG-REGRESSION & STRUCTURAL DAILY INDICATORS
+// =============================================================================
 
 interface LogRegressionFit {
   c0: number;
@@ -225,12 +311,6 @@ function solveLinear3x3(
   return sol;
 }
 
-/**
- * Fits Benjamin Cowen's diminishing-returns quadratic logarithmic regression:
- *   ln(Fair(d)) = c0 + c1*ln(d) + c2*ln(d)^2   for d = daysSinceGenesis >= 500
- * Uses 3x3 OLS on multi-cycle data (>= 1500 days); falls back cleanly to calibrated live
- * 2010-2026 coefficients if the loaded dataset is too short or non-concave (c2 >= 0).
- */
 function fitLogRegression(candles: readonly RawDailyCandle[]): LogRegressionFit {
   const validX: number[] = [];
   const validY: number[] = [];
@@ -294,7 +374,6 @@ function fitLogRegression(candles: readonly RawDailyCandle[]): LogRegressionFit 
   }
 
   const [c0, c1, c2] = sol;
-  // Require concave diminishing returns (c2 < -0.02) and positive slope across Bitcoin's lifetime (ln(d) <= 10)
   const vertexLnD = c2 < 0 ? -c1 / (2 * c2) : 0;
   if (c2 >= -0.02 || c2 < -1.5 || vertexLnD < 10.5) {
     return {
@@ -322,28 +401,25 @@ function evaluateLogBands(
   fit: LogRegressionFit
 ): {
   fairValue: number;
-  sigmaD: number;
   bands: [number, number, number, number, number, number, number];
 } {
   const days = Math.max(500, (timestampSec - BTC_GENESIS_TIMESTAMP_SEC) / DAY_SEC);
   const lnD = Math.log(days);
   const lnFair = fit.c0 + fit.c1 * lnD + fit.c2 * lnD * lnD;
   const fairValue = Math.exp(lnFair);
-
-  // Diminishing-volatility rainbow envelope: sigma(d) = stdRes * (3000 / max(d, 500))^0.35
   const sigmaD = fit.stdRes * Math.pow(3000 / days, 0.35);
 
   const bands: [number, number, number, number, number, number, number] = [
-    Math.exp(lnFair - 2.0 * sigmaD),       // Band 0: Deep Floor (Risk ~0.00)
-    Math.exp(lnFair - 1.333333 * sigmaD),  // Band 1: Strong Accumulate
-    Math.exp(lnFair - 0.666667 * sigmaD),  // Band 2: Value
-    fairValue,                              // Band 3: Fair Value Regression Fit
-    Math.exp(lnFair + 0.666667 * sigmaD),  // Band 4: Expansion
-    Math.exp(lnFair + 1.333333 * sigmaD),  // Band 5: Euphoria
-    Math.exp(lnFair + 2.0 * sigmaD),       // Band 6: Bubble Peak (Risk ~1.00)
+    Math.exp(lnFair - 2.0 * sigmaD),
+    Math.exp(lnFair - 1.333333 * sigmaD),
+    Math.exp(lnFair - 0.666667 * sigmaD),
+    fairValue,
+    Math.exp(lnFair + 0.666667 * sigmaD),
+    Math.exp(lnFair + 1.333333 * sigmaD),
+    Math.exp(lnFair + 2.0 * sigmaD),
   ];
 
-  return { fairValue, sigmaD, bands };
+  return { fairValue, bands };
 }
 
 function computeRiskComponents(
@@ -405,17 +481,18 @@ function computeRiskComponents(
   };
 }
 
-/**
- * Computes the complete DailyBtcPoint indicator series from raw historical daily OHLCV candles.
- * Pure, deterministic, O(N) sliding-window computation (except STH 155D weighted window which is O(155*N) ~ <3ms).
- */
+export interface OnChainDailyAlignment {
+  mvrv?: readonly DateValuePoint[];
+  sthRealizedPrice?: readonly DateValuePoint[];
+  sthSopr?: readonly DateValuePoint[];
+}
+
 export function computeDailyIndicators(
   rawCandles: readonly RawDailyCandle[],
-  fngHistory?: readonly FearGreedPoint[]
+  onchain?: OnChainDailyAlignment
 ): DailyBtcPoint[] {
   if (rawCandles.length === 0) return [];
 
-  // Deduplicate & sort chronologically by dateStr
   const dedup = new Map<string, RawDailyCandle>();
   for (let i = 0; i < rawCandles.length; i++) {
     const c = rawCandles[i];
@@ -436,20 +513,23 @@ export function computeDailyIndicators(
   const n = sorted.length;
   if (n === 0) return [];
 
-  // Build optional Fear & Greed lookup by YYYY-MM-DD
-  const fngByDate = new Map<string, number>();
-  if (fngHistory) {
-    for (let i = 0; i < fngHistory.length; i++) {
-      const p = fngHistory[i];
-      if (Number.isFinite(p.value)) {
-        fngByDate.set(p.dateStr, clamp(p.value, 0, 100));
-      }
-    }
+  const mvrvMap = new Map<string, number>();
+  const sthRpMap = new Map<string, number>();
+  const sthSoprMap = new Map<string, number>();
+  if (onchain?.mvrv) {
+    for (const p of onchain.mvrv) if (Number.isFinite(p.value)) mvrvMap.set(p.date, p.value);
+  }
+  if (onchain?.sthRealizedPrice) {
+    for (const p of onchain.sthRealizedPrice)
+      if (Number.isFinite(p.value) && p.value > 0) sthRpMap.set(p.date, p.value);
+  }
+  if (onchain?.sthSopr) {
+    for (const p of onchain.sthSopr)
+      if (Number.isFinite(p.value) && p.value > 0) sthSoprMap.set(p.date, p.value);
   }
 
   const fit = fitLogRegression(sorted);
 
-  // Prefix sums for exact O(1) SMAs
   const prefixClose = new Float64Array(n + 1);
   const dailyIssuanceUsd = new Float64Array(n);
   const prefixIssuance = new Float64Array(n + 1);
@@ -472,15 +552,12 @@ export function computeDailyIndicators(
     return (prefix[i + 1] - prefix[i + 1 - period]) / period;
   };
 
-  // Precompute 21W EMA (147-day equivalent smoothing)
   const ema147 = new Float64Array(n);
   const k147 = 2 / (147 + 1);
   let emaRunning = sorted[0].close;
   for (let i = 0; i < n; i++) {
     if (i === 146) {
       emaRunning = (prefixClose[147] - prefixClose[0]) / 147;
-    } else if (i > 146) {
-      emaRunning = sorted[i].close * k147 + emaRunning * (1 - k147);
     } else {
       emaRunning = sorted[i].close * k147 + emaRunning * (1 - k147);
     }
@@ -494,12 +571,14 @@ export function computeDailyIndicators(
 
   const result: DailyBtcPoint[] = new Array(n);
   let runningAth = 0;
+  const dailyRf = 0.045 / 365;
 
   for (let i = 0; i < n; i++) {
     const c = sorted[i];
     const peakCandidate = Math.max(c.high, c.close);
     if (peakCandidate > runningAth) runningAth = peakCandidate;
-    const drawdownPct = runningAth > 0 ? Math.min(0, ((c.close - runningAth) / runningAth) * 100) : 0;
+    const drawdownPct =
+      runningAth > 0 ? Math.min(0, ((c.close - runningAth) / runningAth) * 100) : 0;
 
     const sma111d = smaAt(prefixClose, i, 111);
     const sma140d = smaAt(prefixClose, i, 140);
@@ -521,7 +600,7 @@ export function computeDailyIndicators(
     const ma365Iss = smaAt(prefixIssuance, i, 365);
     const puellMultiple = ma365Iss !== null && ma365Iss > 0 ? dailyIssuanceUsd[i] / ma365Iss : null;
 
-    // STH 155-day recency & volume weighted cost basis proxy
+    // STH 155D recency & volume weighted live cost basis proxy
     let sth155d: number | null = null;
     if (i >= 154) {
       let weightedPriceSum = 0;
@@ -535,7 +614,7 @@ export function computeDailyIndicators(
         }
       }
       for (let j = startIdx; j <= i; j++) {
-        const recency = (j - startIdx + 1) / 155; // 1/155 -> 1.0
+        const recency = (j - startIdx + 1) / 155;
         const decay = hasVol ? 0.35 + 0.65 * recency : recency;
         const volWeight = hasVol ? Math.max(1, sorted[j].volume) : 1;
         const w = volWeight * decay;
@@ -559,6 +638,21 @@ export function computeDailyIndicators(
       vol30d = Math.sqrt(variance / 29) * Math.sqrt(365) * 100;
     }
 
+    // 90-day rolling annualized Sharpe ratio
+    let sharpe90d: number | null = null;
+    if (i >= 90) {
+      let mean = 0;
+      for (let j = i - 89; j <= i; j++) mean += logReturns[j] - dailyRf;
+      mean /= 90;
+      let variance = 0;
+      for (let j = i - 89; j <= i; j++) {
+        const d = logReturns[j] - dailyRf - mean;
+        variance += d * d;
+      }
+      const std = Math.sqrt(variance / 89);
+      sharpe90d = std > 1e-6 ? clamp((mean / std) * Math.sqrt(365), -5, 8) : 0;
+    }
+
     const { fairValue, bands } = evaluateLogBands(c.timestampSec, fit);
     const riskComp = computeRiskComponents(c.close, bands, mayerMultiple, puellMultiple, sma200w);
 
@@ -577,9 +671,12 @@ export function computeDailyIndicators(
       mayerMultiple,
       puellMultiple,
       sth155d,
+      sthRealizedPrice: sthRpMap.get(c.dateStr) ?? null,
+      sthSopr: sthSoprMap.get(c.dateStr) ?? null,
+      mvrv: mvrvMap.get(c.dateStr) ?? null,
       vol30d,
+      sharpe90d,
       drawdownPct,
-      fngValue: fngByDate.get(c.dateStr) ?? null,
     };
   }
 
@@ -592,7 +689,16 @@ function computeAnnualizedVolAndRatios(
 ): VolatilitySummary {
   const n = history.length;
   if (n < 35) {
-    return { vol30dPct: 45, vol90dPct: 50, vol365dPct: 55, sharpe1y: 0, sortino1y: 0 };
+    return {
+      vol30dPct: 45,
+      vol90dPct: 50,
+      vol365dPct: 55,
+      sharpe1y: 0,
+      sharpe90d: 0,
+      sortino1y: 0,
+      volHistory90d: [45],
+      sharpeHistory90d: [0],
+    };
   }
 
   const returns: number[] = [];
@@ -623,9 +729,49 @@ function computeAnnualizedVolAndRatios(
   const vol90dPct = calcVol(90);
   const vol365dPct = calcVol(365);
 
-  const rf = 0.045; // 4.5% T-bill hurdle baseline
+  const volHistory90d: number[] = [];
+  const sharpeHistory90d: number[] = [];
+  const histStart = Math.max(0, n - 90);
+  for (let i = histStart; i < n; i++) {
+    const v = history[i].vol30d;
+    if (v !== null && Number.isFinite(v) && v >= 0) volHistory90d.push(v);
+    const sh = history[i].sharpe90d;
+    if (sh !== null && Number.isFinite(sh)) sharpeHistory90d.push(sh);
+  }
+  if (volHistory90d.length > 0 && Number.isFinite(vol30dPct) && vol30dPct > 0) {
+    volHistory90d[volHistory90d.length - 1] = vol30dPct;
+  } else if (volHistory90d.length === 0) {
+    volHistory90d.push(Number.isFinite(vol30dPct) ? vol30dPct : 45);
+  }
+
+  const rf = 0.045;
+  const dailyRf = rf / 365;
   let sharpe1y = 0;
+  let sharpe90d = sharpeHistory90d.length > 0 ? sharpeHistory90d[sharpeHistory90d.length - 1] : 0;
   let sortino1y = 0;
+
+  // Live 90D annualized Sharpe
+  if (returns.length >= 30) {
+    const len90 = Math.min(90, returns.length);
+    const start90 = returns.length - len90;
+    let mean = 0;
+    for (let i = start90; i < returns.length; i++) mean += returns[i] - dailyRf;
+    mean /= len90;
+    let sq = 0;
+    for (let i = start90; i < returns.length; i++) {
+      const d = returns[i] - dailyRf - mean;
+      sq += d * d;
+    }
+    const std = Math.sqrt(sq / Math.max(1, len90 - 1));
+    if (std > 1e-6) {
+      sharpe90d = clamp((mean / std) * Math.sqrt(365), -5, 8);
+    }
+  }
+  if (sharpeHistory90d.length > 0) {
+    sharpeHistory90d[sharpeHistory90d.length - 1] = sharpe90d;
+  } else {
+    sharpeHistory90d.push(sharpe90d);
+  }
 
   const lookbackIdx = Math.max(0, n - 366);
   const startPrice = history[lookbackIdx].close;
@@ -634,10 +780,8 @@ function computeAnnualizedVolAndRatios(
     const ret1y = endPrice / startPrice - 1;
     sharpe1y = clamp((ret1y - rf) / (vol365dPct / 100), -5, 8);
 
-    // Downside deviation over 365d
     const len = Math.min(365, returns.length);
     const start = returns.length - len;
-    const dailyRf = rf / 365;
     let downSq = 0;
     for (let i = start; i < returns.length; i++) {
       const diff = returns[i] - dailyRf;
@@ -652,179 +796,27 @@ function computeAnnualizedVolAndRatios(
     vol90dPct,
     vol365dPct,
     sharpe1y,
+    sharpe90d,
     sortino1y,
+    volHistory90d,
+    sharpeHistory90d,
   };
 }
 
-function findPointNearTimestamp(
-  history: readonly DailyBtcPoint[],
-  targetTs: number,
-  maxDeltaDays = 20
-): DailyBtcPoint | null {
-  if (history.length === 0) return null;
-  let lo = 0;
-  let hi = history.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (history[mid].timestampSec < targetTs) lo = mid + 1;
-    else hi = mid;
-  }
-  let best = history[lo];
-  if (lo > 0 && Math.abs(history[lo - 1].timestampSec - targetTs) < Math.abs(best.timestampSec - targetTs)) {
-    best = history[lo - 1];
-  }
-  if (Math.abs(best.timestampSec - targetTs) > maxDeltaDays * DAY_SEC) return null;
-  return best;
-}
-
-function computeCagrSummary(history: readonly DailyBtcPoint[], livePrice: number): CagrSummary {
-  const fiatDebasementHurdlePct = 7.0;
-  const equityHurdlePct = 10.0;
-  if (history.length < 30) {
-    return {
-      cagr1y: null,
-      cagr3y: null,
-      cagr4y: null,
-      cagr5y: null,
-      cagrAll: null,
-      fiatDebasementHurdlePct,
-      equityHurdlePct,
-      spreadVsFiat4y: null,
-      spreadVsEquity4y: null,
-    };
-  }
-
-  const latest = history[history.length - 1];
-  const currentPrice = livePrice > 0 ? livePrice : latest.close;
-
-  const calcCagrYears = (years: number): number | null => {
-    const targetTs = latest.timestampSec - years * 365.25 * DAY_SEC;
-    const pt = findPointNearTimestamp(history, targetTs, 25);
-    if (!pt || pt.close <= 0) return null;
-    const actualYears = (latest.timestampSec - pt.timestampSec) / (365.25 * DAY_SEC);
-    if (actualYears < 0.5) return null;
-    return (Math.pow(currentPrice / pt.close, 1 / actualYears) - 1) * 100;
-  };
-
-  const cagr1y = calcCagrYears(1);
-  const cagr3y = calcCagrYears(3);
-  const cagr4y = calcCagrYears(4);
-  const cagr5y = calcCagrYears(5);
-
-  // All-time CAGR starting from first candle >= 2012-01-01 (or earliest available)
-  let firstValid = history[0];
-  for (let i = 0; i < history.length; i++) {
-    if (history[i].timestampSec >= 1325376000 && history[i].close > 0) {
-      firstValid = history[i];
-      break;
-    }
-  }
-  const allYears = (latest.timestampSec - firstValid.timestampSec) / (365.25 * DAY_SEC);
-  const cagrAll =
-    allYears >= 1 && firstValid.close > 0
-      ? (Math.pow(currentPrice / firstValid.close, 1 / allYears) - 1) * 100
-      : null;
-
-  return {
-    cagr1y,
-    cagr3y,
-    cagr4y,
-    cagr5y,
-    cagrAll,
-    fiatDebasementHurdlePct,
-    equityHurdlePct,
-    spreadVsFiat4y: cagr4y !== null ? cagr4y - fiatDebasementHurdlePct : null,
-    spreadVsEquity4y: cagr4y !== null ? cagr4y - equityHurdlePct : null,
-  };
-}
-
-function computeCycleEpochSeries(
+export function compute7dPerformance(
   history: readonly DailyBtcPoint[],
   livePrice: number
-): CycleEpochSeries[] {
-  if (history.length === 0) return [];
-  const series: CycleEpochSeries[] = [];
-
-  for (let eIdx = 0; eIdx < BTC_HALVINGS.length; eIdx++) {
-    const h = BTC_HALVINGS[eIdx];
-    const nextH = BTC_HALVINGS[eIdx + 1];
-    const endTs = nextH ? nextH.timestampSec : Number.POSITIVE_INFINITY;
-
-    // Find first candle on or after halving date
-    let startIdx = -1;
-    for (let i = 0; i < history.length; i++) {
-      if (history[i].timestampSec >= h.timestampSec - DAY_SEC) {
-        startIdx = i;
-        break;
-      }
-    }
-    if (startIdx < 0) continue;
-    // Skip epoch if dataset starts more than 60 days after that halving
-    if (history[startIdx].timestampSec - h.timestampSec > 60 * DAY_SEC) continue;
-
-    const basePrice = history[startIdx].close;
-    if (basePrice <= 0) continue;
-
-    const rawPoints: CycleRoiPoint[] = [];
-    let peakRoi = 1;
-    let peakIdx = 0;
-
-    for (let i = startIdx; i < history.length; i++) {
-      const c = history[i];
-      if (c.timestampSec > endTs) break;
-      const isLastOverall = i === history.length - 1 && !nextH;
-      const price = isLastOverall && livePrice > 0 ? livePrice : c.close;
-      const daysSinceHalving = Math.max(0, Math.round((c.timestampSec - h.timestampSec) / DAY_SEC));
-      const roiMultiplier = safeDiv(price, basePrice, 1);
-      if (roiMultiplier > peakRoi) {
-        peakRoi = roiMultiplier;
-        peakIdx = rawPoints.length;
-      }
-      rawPoints.push({
-        daysSinceHalving,
-        roiMultiplier,
-        price,
-        dateStr: c.dateStr,
-      });
-    }
-
-    if (rawPoints.length < 2) continue;
-
-    // Downsample gently to ~140 points while preserving start, peak, and end
-    const stride = Math.max(1, Math.floor(rawPoints.length / 135));
-    const sampled: CycleRoiPoint[] = [];
-    for (let i = 0; i < rawPoints.length; i++) {
-      if (i === 0 || i === rawPoints.length - 1 || i === peakIdx || i % stride === 0) {
-        sampled.push(rawPoints[i]);
-      }
-    }
-
-    const lastPt = rawPoints[rawPoints.length - 1];
-    series.push({
-      epoch: h.epoch,
-      label: h.label,
-      shortLabel: h.shortLabel,
-      halvingDateStr: h.dateStr,
-      halvingPrice: basePrice,
-      peakRoi,
-      currentDay: lastPt.daysSinceHalving,
-      currentRoi: lastPt.roiMultiplier,
-      isCurrent: eIdx === BTC_HALVINGS.length - 1,
-      points: sampled,
-    });
-  }
-
-  return series;
+): number {
+  if (history.length < 8) return 0;
+  const idx7 = Math.max(0, history.length - 8);
+  const p7 = history[idx7]?.close ?? 0;
+  const curr = livePrice > 0 ? livePrice : history[history.length - 1]?.close ?? 0;
+  return p7 > 0 && curr > 0 ? ((curr - p7) / p7) * 100 : 0;
 }
 
-/**
- * Builds the aggregated real-time BtcMetricsSnapshot by blending the computed historical
- * DailyBtcPoint[] series with the latest streaming live spot price, Fear & Greed, and block height.
- */
 export function computeMetricsSnapshot(
   history: readonly DailyBtcPoint[],
   livePrice: number,
-  fearGreed: FearGreedSummary,
   blockHeight: number,
   avgBlockTimeMs = 600_000,
   isArchiveFallback = false
@@ -835,10 +827,9 @@ export function computeMetricsSnapshot(
   const asOfDateStr = latest?.dateStr ?? formatDateUtc(Math.floor(Date.now() / 1000));
   const firstDateStr = history[0]?.dateStr ?? asOfDateStr;
 
-  // Live-adjusted indicators relative to today's moving averages
   const sma200d = latest?.sma200d ?? price * 0.92;
   const sma200w = latest?.sma200w ?? sma200d * 0.65;
-  const wma200MonthlyPct = latest?.wma200MonthlyPct ?? 3.2;
+  const wma200MonthlyPct = latest?.wma200MonthlyPct ?? 2.5;
 
   const mayerVal = safeDiv(price, sma200d, 1.0);
   let mayerLowerCount = 0;
@@ -850,13 +841,11 @@ export function computeMetricsSnapshot(
       if (m < mayerVal) mayerLowerCount++;
     }
   }
-  const mayerPercentile = mayerTotalCount > 0 ? (mayerLowerCount / mayerTotalCount) * 100 : 50;
-
   const mayer: MayerSummary = {
     value: mayerVal,
     sma200d,
     zone: getMayerZone(mayerVal),
-    historicalPercentile: mayerPercentile,
+    historicalPercentile: mayerTotalCount > 0 ? (mayerLowerCount / mayerTotalCount) * 100 : 50,
   };
 
   const wma200: Wma200Summary = {
@@ -866,7 +855,6 @@ export function computeMetricsSnapshot(
     heatZone: getWma200HeatZone(wma200MonthlyPct),
   };
 
-  // Puell Multiple live update
   const currentBlockSubsidy = getBlockSubsidyForHeight(blockHeight);
   const dailyIssuanceBtc = 144 * currentBlockSubsidy;
   const dailyIssuanceUsd = dailyIssuanceBtc * price;
@@ -884,7 +872,6 @@ export function computeMetricsSnapshot(
     zone: getPuellZone(puellVal),
   };
 
-  // Cowen Risk live update
   const bands = latest?.logBandValues ?? [
     price * 0.45,
     price * 0.62,
@@ -911,7 +898,6 @@ export function computeMetricsSnapshot(
     logBandValues: bands,
   };
 
-  // Bull Market Support Band (20W SMA / 21W EMA)
   const sma20w = latest?.bmsb20wSma ?? null;
   const ema21w = latest?.bmsb21wEma ?? null;
   let bmsb: BmsbSummary;
@@ -945,7 +931,6 @@ export function computeMetricsSnapshot(
     };
   }
 
-  // Pi Cycle Top
   const sma111d = latest?.pi111d ?? null;
   const sma350dx2 = latest?.pi350dx2 ?? null;
   const piRatio = sma111d !== null && sma350dx2 !== null ? safeDiv(sma111d, sma350dx2, 0.5) : 0.5;
@@ -957,40 +942,51 @@ export function computeMetricsSnapshot(
     isCrossed: sma111d !== null && sma350dx2 !== null && sma111d >= sma350dx2,
   };
 
-  // STH 155D Cost Basis
-  const basisPrice = latest?.sth155d ?? price;
-  const sthRatio = safeDiv(price, basisPrice, 1);
-  const sthBasis: SthBasisSummary = {
-    basisPrice,
-    ratio: sthRatio,
-    distancePct: (sthRatio - 1) * 100,
-    inProfit: price >= basisPrice,
-  };
-
-  // ATH & Drawdown
   let athPrice = price;
   let athTs = latest?.timestampSec ?? Math.floor(Date.now() / 1000);
   let athDateStr = asOfDateStr;
+  let prevCycleTrough = 0;
+  let deepCycleFloor = 0;
   for (let i = 0; i < n; i++) {
-    const peak = Math.max(history[i].high, history[i].close);
+    const pt = history[i];
+    const peak = Math.max(pt.high, pt.close);
     if (peak > athPrice) {
       athPrice = peak;
-      athTs = history[i].timestampSec;
-      athDateStr = history[i].dateStr;
+      athTs = pt.timestampSec;
+      athDateStr = pt.dateStr;
+    }
+    if (pt.dateStr >= '2021-11-10' && pt.dateStr <= '2023-02-01' && pt.drawdownPct < prevCycleTrough) {
+      prevCycleTrough = pt.drawdownPct;
+    }
+    if (pt.dateStr >= '2017-12-17' && pt.dateStr <= '2019-03-01' && pt.drawdownPct < deepCycleFloor) {
+      deepCycleFloor = pt.drawdownPct;
     }
   }
   const latestTs = latest?.timestampSec ?? Math.floor(Date.now() / 1000);
+  const liveDrawdownPct = Math.min(0, safeDiv(price - athPrice, athPrice, 0) * 100);
+  const drawdownHistory90d: number[] = [];
+  for (let i = Math.max(0, n - 90); i < n; i++) {
+    drawdownHistory90d.push(history[i].drawdownPct);
+  }
+  if (drawdownHistory90d.length > 0) {
+    drawdownHistory90d[drawdownHistory90d.length - 1] = liveDrawdownPct;
+  } else {
+    drawdownHistory90d.push(liveDrawdownPct);
+  }
+
   const ath: AthSummary = {
     athPrice,
     athDateStr,
-    drawdownPct: Math.min(0, safeDiv(price - athPrice, athPrice, 0) * 100),
+    drawdownPct: liveDrawdownPct,
     daysSinceAth: Math.max(0, Math.round((latestTs - athTs) / DAY_SEC)),
+    prevCycleTroughPct: prevCycleTrough < -30 ? prevCycleTrough : -77.6,
+    deepCycleFloorPct: deepCycleFloor < -30 ? deepCycleFloor : -84.0,
+    drawdownHistory90d,
   };
 
   const volatility = computeAnnualizedVolAndRatios(history, price);
-  const cagr = computeCagrSummary(history, price);
-  const cycleEpochs = computeCycleEpochSeries(history, price);
   const supply = computeSupplyScarcity(blockHeight, avgBlockTimeMs);
+  const change7dPct = compute7dPerformance(history, price);
 
   return {
     asOfDateStr,
@@ -998,25 +994,19 @@ export function computeMetricsSnapshot(
     candleCount: n,
     firstDateStr,
     isArchiveFallback,
+    change7dPct,
     risk,
     bmsb,
     mayer,
     wma200,
     puell,
     piCycle,
-    sthBasis,
     volatility,
     ath,
-    cagr,
-    cycleEpochs,
-    fearGreed,
     supply,
   };
 }
 
-/**
- * Slices daily history to the selected cockpit chart timeframe.
- */
 export function filterHistoryByTimeframe(
   history: readonly DailyBtcPoint[],
   timeframe: BtcTimeframe
@@ -1039,511 +1029,6 @@ export function filterHistoryByTimeframe(
     }
   }
   return history.slice(startIdx);
-}
-
-// =============================================================================
-// INTERACTIVE RISK-BAND DCA BACKTESTER (STATION 2)
-// =============================================================================
-
-export function runDcaBacktest(
-  history: readonly DailyBtcPoint[],
-  config: DcaBacktestConfig
-): DcaBacktestResult {
-  const emptyStats = (label: string): DcaStrategyStats => ({
-    label,
-    totalInvestedUsd: 0,
-    finalValueUsd: 0,
-    btcAccumulated: 0,
-    avgBuyPrice: 0,
-    roiPct: 0,
-    maxDrawdownPct: 0,
-    cashReserveUsd: 0,
-  });
-
-  if (history.length < 14) {
-    return {
-      config,
-      startDateStr: 'N/A',
-      endDateStr: 'N/A',
-      weeksSimulated: 0,
-      dynamic: emptyStats('RISK-BAND DCA'),
-      flatDca: emptyStats('FLAT WEEKLY DCA'),
-      lumpSum: emptyStats('DAY-0 LUMP SUM'),
-      outperformanceVsFlatPct: 0,
-      curve: [],
-    };
-  }
-
-  const latestTs = history[history.length - 1].timestampSec;
-  let startIdx = 0;
-  if (config.horizon === 'ALL') {
-    // Start at 2014-01-01 (or earliest available) so indicators are warm
-    const target = 1388534400;
-    for (let i = 0; i < history.length; i++) {
-      if (history[i].timestampSec >= target) {
-        startIdx = i;
-        break;
-      }
-    }
-  } else {
-    const days = config.horizon === '1Y' ? 365 : config.horizon === '3Y' ? 1095 : 1461;
-    const cutoff = latestTs - days * DAY_SEC;
-    for (let i = history.length - 1; i >= 0; i--) {
-      if (history[i].timestampSec <= cutoff) {
-        startIdx = i;
-        break;
-      }
-    }
-  }
-
-  const slice = history.slice(startIdx);
-  const weeklyBudget = Math.max(10, Number.isFinite(config.baseWeeklyUsd) ? config.baseWeeklyUsd : 100);
-  const buyMax = clamp(config.buyMaxRisk, 0.15, 0.75);
-  const sellMin = clamp(config.sellMinRisk, Math.max(buyMax + 0.1, 0.55), 0.95);
-
-  const weeklyIndices: number[] = [];
-  for (let i = 0; i < slice.length; i += 7) {
-    weeklyIndices.push(i);
-  }
-  if (weeklyIndices[weeklyIndices.length - 1] !== slice.length - 1) {
-    weeklyIndices.push(slice.length - 1);
-  }
-
-  const weeksSimulated = weeklyIndices.length;
-  const totalBudget = weeksSimulated * weeklyBudget;
-
-  // Dynamic Risk-Band DCA (budget-fair: same weekly inflow added to dry-powder reserve)
-  let dynCash = 0;
-  let dynBtc = 0;
-  let dynSpentOnBuys = 0;
-  let dynBoughtBtc = 0;
-  let dynPeak = 0;
-  let dynMaxDd = 0;
-
-  // Flat Weekly DCA
-  let flatBtc = 0;
-  let flatInvested = 0;
-  let flatPeak = 0;
-  let flatMaxDd = 0;
-
-  // Lump Sum (same total budget invested on Day 0)
-  const lumpPrice0 = Math.max(1, slice[0].close);
-  const lumpBtc = totalBudget / lumpPrice0;
-  let lumpPeak = totalBudget;
-  let lumpMaxDd = 0;
-
-  const fullCurve: DcaEquityPoint[] = [];
-
-  for (let w = 0; w < weeklyIndices.length; w++) {
-    const pt = slice[weeklyIndices[w]];
-    const price = Math.max(0.01, pt.close);
-    const risk = clamp(pt.riskScore, 0, 1);
-
-    // 1. Flat DCA buys every week
-    flatBtc += weeklyBudget / price;
-    flatInvested += weeklyBudget;
-
-    // 2. Dynamic Risk DCA receives same weekly inflow into cash reserve
-    dynCash += weeklyBudget;
-    if (risk <= buyMax && dynCash > 0) {
-      // Deploy progressively more reserve the deeper the value zone
-      const depth = clamp((buyMax - risk) / Math.max(0.05, buyMax), 0, 1);
-      const deployFrac = clamp(0.45 + 0.55 * depth, 0.45, 1.0);
-      const spend = Math.min(dynCash, Math.max(weeklyBudget * (1 + depth * 1.6), dynCash * deployFrac));
-      if (spend > 0) {
-        const bought = spend / price;
-        dynBtc += bought;
-        dynCash -= spend;
-        dynSpentOnBuys += spend;
-        dynBoughtBtc += bought;
-      }
-    } else if (config.enableDynamicSelling && risk >= sellMin && dynBtc > 0) {
-      // Trim proportionally into euphoria/bubble bands back into USD reserve
-      const heat = clamp((risk - sellMin) / Math.max(0.05, 1 - sellMin), 0, 1);
-      const sellFrac = clamp(0.04 + heat * 0.14, 0.04, 0.18);
-      const btcToSell = dynBtc * sellFrac;
-      dynBtc -= btcToSell;
-      dynCash += btcToSell * price;
-    }
-
-    const dynEq = dynBtc * price + dynCash;
-    const flatEq = flatBtc * price;
-    const lumpEq = lumpBtc * price;
-
-    if (dynEq > dynPeak) dynPeak = dynEq;
-    if (flatEq > flatPeak) flatPeak = flatEq;
-    if (lumpEq > lumpPeak) lumpPeak = lumpEq;
-
-    if (dynPeak > 0) dynMaxDd = Math.min(dynMaxDd, ((dynEq - dynPeak) / dynPeak) * 100);
-    if (flatPeak > 0) flatMaxDd = Math.min(flatMaxDd, ((flatEq - flatPeak) / flatPeak) * 100);
-    if (lumpPeak > 0) lumpMaxDd = Math.min(lumpMaxDd, ((lumpEq - lumpPeak) / lumpPeak) * 100);
-
-    fullCurve.push({
-      timestampSec: pt.timestampSec,
-      dateStr: pt.dateStr,
-      dynamicUsd: dynEq,
-      flatDcaUsd: flatEq,
-      lumpSumUsd: lumpEq,
-      riskScore: risk,
-    });
-  }
-
-  const endPrice = Math.max(0.01, slice[slice.length - 1].close);
-  const dynFinal = dynBtc * endPrice + dynCash;
-  const flatFinal = flatBtc * endPrice;
-  const lumpFinal = lumpBtc * endPrice;
-
-  const dynamicStats: DcaStrategyStats = {
-    label: 'RISK-BAND DCA',
-    totalInvestedUsd: totalBudget,
-    finalValueUsd: dynFinal,
-    btcAccumulated: dynBtc,
-    avgBuyPrice: dynBoughtBtc > 0 ? dynSpentOnBuys / dynBoughtBtc : 0,
-    roiPct: safeDiv(dynFinal - totalBudget, totalBudget, 0) * 100,
-    maxDrawdownPct: dynMaxDd,
-    cashReserveUsd: dynCash,
-  };
-
-  const flatStats: DcaStrategyStats = {
-    label: 'FLAT WEEKLY DCA',
-    totalInvestedUsd: flatInvested,
-    finalValueUsd: flatFinal,
-    btcAccumulated: flatBtc,
-    avgBuyPrice: flatBtc > 0 ? flatInvested / flatBtc : 0,
-    roiPct: safeDiv(flatFinal - flatInvested, flatInvested, 0) * 100,
-    maxDrawdownPct: flatMaxDd,
-    cashReserveUsd: 0,
-  };
-
-  const lumpStats: DcaStrategyStats = {
-    label: 'DAY-0 LUMP SUM',
-    totalInvestedUsd: totalBudget,
-    finalValueUsd: lumpFinal,
-    btcAccumulated: lumpBtc,
-    avgBuyPrice: lumpPrice0,
-    roiPct: safeDiv(lumpFinal - totalBudget, totalBudget, 0) * 100,
-    maxDrawdownPct: lumpMaxDd,
-    cashReserveUsd: 0,
-  };
-
-  // Downsample curve to <= 150 points for clean rendering
-  const stride = Math.max(1, Math.floor(fullCurve.length / 145));
-  const curve: DcaEquityPoint[] = [];
-  for (let i = 0; i < fullCurve.length; i++) {
-    if (i === 0 || i === fullCurve.length - 1 || i % stride === 0) {
-      curve.push(fullCurve[i]);
-    }
-  }
-
-  return {
-    config,
-    startDateStr: slice[0].dateStr,
-    endDateStr: slice[slice.length - 1].dateStr,
-    weeksSimulated,
-    dynamic: dynamicStats,
-    flatDca: flatStats,
-    lumpSum: lumpStats,
-    outperformanceVsFlatPct: safeDiv(dynFinal - flatFinal, Math.max(1, flatFinal), 0) * 100,
-    curve,
-  };
-}
-
-// =============================================================================
-// SOVEREIGN STACK & HURDLE PROJECTOR (STATION 4 - STRIVE STYLE)
-// =============================================================================
-
-export function computeSovereignProjection(
-  spotPriceUsd: number,
-  config: SovereignProjectorConfig
-): SovereignProjectorResult {
-  const safeSpot = Math.max(1, Number.isFinite(spotPriceUsd) ? spotPriceUsd : 65_000);
-  const stackBtc = Math.max(0, Number.isFinite(config.stackBtc) ? config.stackBtc : 0.1);
-  const monthlyUsd = Math.max(0, Number.isFinite(config.monthlyContributionUsd) ? config.monthlyContributionUsd : 500);
-  const years = clamp(config.horizonYears, 1, 25);
-  const cagr = clamp(config.assumedBtcCagrPct, -20, 80) / 100;
-  const debasement = clamp(config.fiatDebasementPct, 0, 25) / 100;
-
-  const months = Math.round(years * 12);
-  const monthlyGrowth = Math.pow(1 + cagr, 1 / 12);
-  let simPrice = safeSpot;
-  let futureStackBtc = stackBtc;
-
-  for (let m = 0; m < months; m++) {
-    simPrice *= monthlyGrowth;
-    if (monthlyUsd > 0 && simPrice > 0) {
-      futureStackBtc += monthlyUsd / simPrice;
-    }
-  }
-
-  const currentValueUsd = stackBtc * safeSpot;
-  const totalContributedUsd = currentValueUsd + monthlyUsd * months;
-  const futureNominalUsd = futureStackBtc * simPrice;
-  const deflator = Math.pow(1 + debasement, years);
-  const futureRealUsd = safeDiv(futureNominalUsd, deflator, futureNominalUsd);
-  const satsPerDollarProjected = safeDiv(100_000_000, simPrice, 0);
-  const realMultiple = safeDiv(futureRealUsd, Math.max(1, totalContributedUsd), 1);
-
-  return {
-    currentValueUsd,
-    futureNominalUsd,
-    futureRealUsd,
-    futureStackBtc,
-    satsPerDollarProjected,
-    totalContributedUsd,
-    realMultiple,
-  };
-}
-
-// =============================================================================
-// PLAYABLE CYCLE PILOT SIMULATOR ENGINE (STATION 5)
-// =============================================================================
-
-export function createCycleSim(
-  history: readonly DailyBtcPoint[],
-  scenarioId: CycleSimScenarioId,
-  initialCapitalUsd = 100_000
-): CycleSimState {
-  const meta = CYCLE_SIM_SCENARIOS.find((s) => s.id === scenarioId) ?? CYCLE_SIM_SCENARIOS[2];
-
-  let candles = history.filter((c) => c.dateStr >= meta.startDate && c.dateStr <= meta.endDate);
-  // Fallback if history is shorter than requested scenario window
-  if (candles.length < 40) {
-    candles = history.slice(Math.max(0, history.length - Math.min(history.length, 540)));
-  }
-
-  const startPrice = Math.max(1, candles[0]?.close ?? 10_000);
-  const initAlloc: CycleSimAllocPct = 50;
-  const initBtcUsd = initialCapitalUsd * (initAlloc / 100);
-  const cashUsd = initialCapitalUsd - initBtcUsd;
-  const btcHoldings = initBtcUsd / startPrice;
-  const hodlBtc = initialCapitalUsd / startPrice;
-
-  return {
-    scenarioId: meta.id,
-    phase: 'READY',
-    warpSpeed: 1,
-    candles,
-    currentIndex: 0,
-    accumulatorDays: 0,
-    initialCapitalUsd,
-    cashUsd,
-    btcHoldings,
-    targetAllocPct: initAlloc,
-    equityUsd: initialCapitalUsd,
-    peakEquityUsd: initialCapitalUsd,
-    maxDrawdownPct: 0,
-    hodlBtc,
-    hodlEquityUsd: initialCapitalUsd,
-    hodlPeakEquityUsd: initialCapitalUsd,
-    hodlMaxDrawdownPct: 0,
-    hurdleEquityUsd: initialCapitalUsd,
-    equityHistory: [initialCapitalUsd],
-    hodlHistory: [initialCapitalUsd],
-    trades: [],
-    pilotRoiPct: 0,
-    hodlRoiPct: 0,
-    alphaVsHodlPct: 0,
-    alphaVsHurdlePct: 0,
-    riskDisciplineScore: 50,
-    grade: 'B',
-    debriefNote: 'READY FOR CYCLE INSERTION. ADJUST BTC THRUSTERS AS TELEMETRY EVOLVES.',
-  };
-}
-
-export function startCycleSim(state: CycleSimState): CycleSimState {
-  if (state.candles.length < 2) return state;
-  if (state.phase === 'DEBRIEF') {
-    const fresh = createCycleSim(state.candles, state.scenarioId, state.initialCapitalUsd);
-    return { ...fresh, phase: 'RUNNING', warpSpeed: state.warpSpeed === 0 ? 1 : state.warpSpeed };
-  }
-  return {
-    ...state,
-    phase: 'RUNNING',
-    warpSpeed: state.warpSpeed === 0 ? 1 : state.warpSpeed,
-  };
-}
-
-export function setCycleSimWarp(state: CycleSimState, warpSpeed: CycleSimWarpSpeed): CycleSimState {
-  if (state.phase === 'DEBRIEF') return state;
-  const phase = warpSpeed === 0 ? 'PAUSED' : state.phase === 'READY' ? 'RUNNING' : 'RUNNING';
-  return {
-    ...state,
-    warpSpeed,
-    phase,
-  };
-}
-
-export function setCycleSimAllocation(
-  state: CycleSimState,
-  targetAllocPct: CycleSimAllocPct
-): CycleSimState {
-  if (state.candles.length === 0 || state.phase === 'DEBRIEF') return state;
-  if (targetAllocPct === state.targetAllocPct) return state;
-
-  const candle = state.candles[state.currentIndex];
-  const price = Math.max(0.01, candle.close);
-  const currentEq = state.cashUsd + state.btcHoldings * price;
-  const desiredBtcUsd = currentEq * (targetAllocPct / 100);
-  const currentBtcUsd = state.btcHoldings * price;
-  const tradeNotional = Math.abs(desiredBtcUsd - currentBtcUsd);
-  // Realistic 10 bps exchange fee/slippage
-  const feeUsd = tradeNotional * 0.001;
-  const netEq = Math.max(0, currentEq - feeUsd);
-
-  const nextBtcUsd = netEq * (targetAllocPct / 100);
-  const nextCashUsd = netEq - nextBtcUsd;
-  const nextBtcHoldings = nextBtcUsd / price;
-
-  const tradeEvent = {
-    dayIndex: state.currentIndex,
-    dateStr: candle.dateStr,
-    price,
-    riskScore: candle.riskScore,
-    fromAllocPct: state.targetAllocPct,
-    toAllocPct: targetAllocPct,
-  };
-
-  return {
-    ...state,
-    phase: state.phase === 'READY' ? 'RUNNING' : state.phase,
-    cashUsd: nextCashUsd,
-    btcHoldings: nextBtcHoldings,
-    targetAllocPct,
-    equityUsd: netEq,
-    trades: [...state.trades, tradeEvent],
-  };
-}
-
-function finalizeCycleSimDebrief(state: CycleSimState, disciplineAvg: number): CycleSimState {
-  const pilotRoiPct = safeDiv(state.equityUsd - state.initialCapitalUsd, state.initialCapitalUsd, 0) * 100;
-  const hodlRoiPct = safeDiv(state.hodlEquityUsd - state.initialCapitalUsd, state.initialCapitalUsd, 0) * 100;
-  const hurdleRoiPct = safeDiv(state.hurdleEquityUsd - state.initialCapitalUsd, state.initialCapitalUsd, 0) * 100;
-  const alphaVsHodlPct = pilotRoiPct - hodlRoiPct;
-  const alphaVsHurdlePct = pilotRoiPct - hurdleRoiPct;
-
-  const ddSaved = Math.max(0, Math.abs(state.hodlMaxDrawdownPct) - Math.abs(state.maxDrawdownPct));
-  const compositePoints =
-    (alphaVsHodlPct >= 35 ? 38 : alphaVsHodlPct >= 10 ? 28 : alphaVsHodlPct >= -5 ? 18 : alphaVsHodlPct >= -25 ? 8 : 0) +
-    (alphaVsHurdlePct >= 0 ? 20 : 0) +
-    clamp(ddSaved * 0.65, 0, 22) +
-    clamp(disciplineAvg * 0.2, 0, 20);
-
-  let grade: CycleSimGrade = 'D';
-  let debriefNote = 'DRAWDOWN & UNDERPERFORMANCE DETECTED. RESPECT THE COWEN RISK BANDS.';
-  if (compositePoints >= 80) {
-    grade = 'S';
-    debriefNote = 'MASTER CYCLE NAVIGATOR — OUTPERFORMED HODL WITH SURGICAL DRAWDOWN CONTROL.';
-  } else if (compositePoints >= 64) {
-    grade = 'A';
-    debriefNote = 'EXEMPLARY FLIGHT TELEMETRY — BEAT THE HURDLE RATE AND PROTECTED CAPITAL.';
-  } else if (compositePoints >= 48) {
-    grade = 'B';
-    debriefNote = 'SOLID CYCLE EXECUTION — TRACKED MACRO MOMENTUM WITH DISCIPLINED EXPOSURE.';
-  } else if (compositePoints >= 30) {
-    grade = 'C';
-    debriefNote = 'SURVIVED VOLATILITY — TIGHTER RISK-BAND TRIMMING WILL BOOST COMPOUNDING.';
-  }
-
-  return {
-    ...state,
-    phase: 'DEBRIEF',
-    pilotRoiPct,
-    hodlRoiPct,
-    alphaVsHodlPct,
-    alphaVsHurdlePct,
-    riskDisciplineScore: clamp(disciplineAvg, 0, 100),
-    grade,
-    debriefNote,
-  };
-}
-
-/**
- * Advances the playable Cycle Pilot simulation by `dtSec` real frame seconds.
- * Safe to call every frame at 60fps; mutates nothing externally (returns updated state only when advanced).
- */
-export function stepCycleSim(state: CycleSimState, dtSec: number): CycleSimState {
-  if (state.phase !== 'RUNNING' || state.warpSpeed === 0 || state.candles.length < 2) {
-    return state;
-  }
-
-  const lastIndex = state.candles.length - 1;
-  if (state.currentIndex >= lastIndex) {
-    return finalizeCycleSimDebrief(state, state.riskDisciplineScore);
-  }
-
-  // Pace 1x speed so any scenario completes in ~42 seconds at 1x, ~8.5 seconds at 5x
-  const baseDaysPerSec = clamp(state.candles.length / 42, 8, 95);
-  const acc = state.accumulatorDays + Math.max(0, Math.min(0.15, dtSec)) * baseDaysPerSec * state.warpSpeed;
-  const wholeSteps = Math.floor(acc);
-  if (wholeSteps <= 0) {
-    return { ...state, accumulatorDays: acc };
-  }
-
-  let idx = state.currentIndex;
-  let peakEq = state.peakEquityUsd;
-  let maxDd = state.maxDrawdownPct;
-  let hodlPeak = state.hodlPeakEquityUsd;
-  let hodlMaxDd = state.hodlMaxDrawdownPct;
-  let eq = state.equityUsd;
-  let hodlEq = state.hodlEquityUsd;
-  let hurdleEq = state.hurdleEquityUsd;
-  let disciplineAccum = state.riskDisciplineScore * Math.max(1, idx);
-  const eqHist = state.equityHistory.slice();
-  const hodlHist = state.hodlHistory.slice();
-
-  const targetIdx = Math.min(lastIndex, idx + wholeSteps);
-  for (let step = idx + 1; step <= targetIdx; step++) {
-    const c = state.candles[step];
-    const price = Math.max(0.01, c.close);
-    eq = state.cashUsd + state.btcHoldings * price;
-    hodlEq = state.hodlBtc * price;
-    hurdleEq = state.initialCapitalUsd * Math.pow(1.1, step / 365.25);
-
-    if (eq > peakEq) peakEq = eq;
-    if (hodlEq > hodlPeak) hodlPeak = hodlEq;
-    if (peakEq > 0) maxDd = Math.min(maxDd, ((eq - peakEq) / peakEq) * 100);
-    if (hodlPeak > 0) hodlMaxDd = Math.min(hodlMaxDd, ((hodlEq - hodlPeak) / hodlPeak) * 100);
-
-    // Evaluate daily discipline alignment with Cowen Risk (ideal alloc ≈ 100% at risk <= 0.25, 0% at risk >= 0.85)
-    const idealAlloc = clamp((0.88 - c.riskScore) / 0.65, 0, 1) * 100;
-    const actualAlloc = eq > 0 ? ((state.btcHoldings * price) / eq) * 100 : 0;
-    const dayDiscipline = 100 - Math.abs(idealAlloc - actualAlloc);
-    disciplineAccum += clamp(dayDiscipline, 0, 100);
-
-    eqHist.push(eq);
-    hodlHist.push(hodlEq);
-    idx = step;
-  }
-
-  const disciplineAvg = disciplineAccum / Math.max(1, idx);
-  const pilotRoiPct = safeDiv(eq - state.initialCapitalUsd, state.initialCapitalUsd, 0) * 100;
-  const hodlRoiPct = safeDiv(hodlEq - state.initialCapitalUsd, state.initialCapitalUsd, 0) * 100;
-  const hurdleRoiPct = safeDiv(hurdleEq - state.initialCapitalUsd, state.initialCapitalUsd, 0) * 100;
-
-  const updated: CycleSimState = {
-    ...state,
-    currentIndex: idx,
-    accumulatorDays: acc - wholeSteps,
-    equityUsd: eq,
-    peakEquityUsd: peakEq,
-    maxDrawdownPct: maxDd,
-    hodlEquityUsd: hodlEq,
-    hodlPeakEquityUsd: hodlPeak,
-    hodlMaxDrawdownPct: hodlMaxDd,
-    hurdleEquityUsd: hurdleEq,
-    equityHistory: eqHist,
-    hodlHistory: hodlHist,
-    pilotRoiPct,
-    hodlRoiPct,
-    alphaVsHodlPct: pilotRoiPct - hodlRoiPct,
-    alphaVsHurdlePct: pilotRoiPct - hurdleRoiPct,
-    riskDisciplineScore: clamp(disciplineAvg, 0, 100),
-  };
-
-  if (idx >= lastIndex) {
-    return finalizeCycleSimDebrief(updated, disciplineAvg);
-  }
-  return updated;
 }
 
 // =============================================================================
@@ -1586,7 +1071,6 @@ export function computeHashrateRibbons(
     if (latest.sma30Eh < latest.sma60Eh) {
       status = 'CAPITULATION';
     } else {
-      // Check if 30D crossed above 60D within the last 14 days
       const lookbackStart = Math.max(0, n - 15);
       for (let i = lookbackStart; i < n - 1; i++) {
         const pt = history[i];
@@ -1605,3 +1089,1578 @@ export function computeHashrateRibbons(
   };
 }
 
+// =============================================================================
+// TAB 2: BLACK-76 OPTIONS SKEW, 7D-30D IV TERM STRUCTURE & PERP POSITIONING
+// =============================================================================
+
+/** Abramowitz & Stegun 7.1.26 standard normal CDF approximation (error < 7.5e-8). */
+function normCdf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const absX = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * absX);
+  const poly =
+    t *
+    (0.254829592 +
+      t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  const erf = 1 - poly * Math.exp(-absX * absX);
+  return 0.5 * (1 + sign * erf);
+}
+
+/** Exact Black-76 forward option delta from (F, K, T_years, ivDecimal). */
+function black76Delta(
+  forwardPrice: number,
+  strike: number,
+  timeYears: number,
+  ivDecimal: number,
+  optionType: 'C' | 'P'
+): number {
+  if (forwardPrice <= 0 || strike <= 0 || timeYears <= 0 || ivDecimal <= 0) return 0;
+  const sqrtT = Math.sqrt(timeYears);
+  const denom = ivDecimal * sqrtT;
+  if (denom < 1e-8) return optionType === 'C' ? (forwardPrice > strike ? 1 : 0) : forwardPrice < strike ? -1 : 0;
+  const d1 = (Math.log(forwardPrice / strike) + 0.5 * ivDecimal * ivDecimal * timeYears) / denom;
+  const callDelta = normCdf(d1);
+  return optionType === 'C' ? callDelta : callDelta - 1;
+}
+
+/** Linearly interpolates IV at a target delta from a sorted (ascending by delta) array of { delta, iv }. */
+function interpolateIvAtDelta(
+  pts: ReadonlyArray<{ delta: number; iv: number }>,
+  targetDelta: number
+): number | null {
+  if (pts.length === 0) return null;
+  if (pts.length === 1) {
+    return Math.abs(pts[0].delta - targetDelta) <= 0.15 ? pts[0].iv : null;
+  }
+  if (targetDelta <= pts[0].delta) {
+    return Math.abs(pts[0].delta - targetDelta) <= 0.12 ? pts[0].iv : null;
+  }
+  const last = pts[pts.length - 1];
+  if (targetDelta >= last.delta) {
+    return Math.abs(last.delta - targetDelta) <= 0.12 ? last.iv : null;
+  }
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (a.delta <= targetDelta && b.delta >= targetDelta) {
+      const span = b.delta - a.delta;
+      if (span < 1e-6) return (a.iv + b.iv) * 0.5;
+      const w = (targetDelta - a.delta) / span;
+      return a.iv + w * (b.iv - a.iv);
+    }
+  }
+  return null;
+}
+
+interface ExpirySurfacePoint {
+  timeYears: number;
+  atmIvPct: number;
+  skew25d: number | null;
+}
+
+function interpolateConstantMaturityIv(
+  surfaces: readonly ExpirySurfacePoint[],
+  targetYears: number
+): number | null {
+  if (surfaces.length === 0) return null;
+  if (surfaces.length === 1) return surfaces[0].atmIvPct;
+
+  if (targetYears <= surfaces[0].timeYears) {
+    return surfaces[0].atmIvPct;
+  }
+  const last = surfaces[surfaces.length - 1];
+  if (targetYears >= last.timeYears) {
+    return last.atmIvPct;
+  }
+
+  for (let i = 0; i < surfaces.length - 1; i++) {
+    const a = surfaces[i];
+    const b = surfaces[i + 1];
+    if (a.timeYears <= targetYears && b.timeYears >= targetYears) {
+      const span = b.timeYears - a.timeYears;
+      if (span < 1e-7) return (a.atmIvPct + b.atmIvPct) * 0.5;
+      // Exact constant-maturity total-variance (w = sigma^2 * T) interpolation
+      const sigA = a.atmIvPct / 100;
+      const sigB = b.atmIvPct / 100;
+      const varA = sigA * sigA * a.timeYears;
+      const varB = sigB * sigB * b.timeYears;
+      const frac = (targetYears - a.timeYears) / span;
+      const targetVar = Math.max(1e-8, varA + frac * (varB - varA));
+      return Math.sqrt(targetVar / targetYears) * 100;
+    }
+  }
+  return null;
+}
+
+function interpolateConstantMaturitySkew(
+  surfaces: readonly ExpirySurfacePoint[],
+  targetYears: number
+): number | null {
+  const withSkew = surfaces.filter((s) => s.skew25d !== null) as Array<{
+    timeYears: number;
+    skew25d: number;
+  }>;
+  if (withSkew.length === 0) return null;
+  if (withSkew.length === 1) return withSkew[0].skew25d;
+  if (targetYears <= withSkew[0].timeYears) return withSkew[0].skew25d;
+  const last = withSkew[withSkew.length - 1];
+  if (targetYears >= last.timeYears) return last.skew25d;
+
+  for (let i = 0; i < withSkew.length - 1; i++) {
+    const a = withSkew[i];
+    const b = withSkew[i + 1];
+    if (a.timeYears <= targetYears && b.timeYears >= targetYears) {
+      const span = b.timeYears - a.timeYears;
+      if (span < 1e-7) return (a.skew25d + b.skew25d) * 0.5;
+      const frac = (targetYears - a.timeYears) / span;
+      return a.skew25d + frac * (b.skew25d - a.skew25d);
+    }
+  }
+  return null;
+}
+
+export function computeDeribitSurface(
+  options: readonly DeribitOptionRawQuote[],
+  nowMs = Date.now()
+): {
+  skew25d: number | null;
+  iv7d: number | null;
+  iv30d: number | null;
+  ivTermSpreadPct: number | null;
+  parsedCount: number;
+} {
+  if (options.length === 0) {
+    return { skew25d: null, iv7d: null, iv30d: null, ivTermSpreadPct: null, parsedCount: 0 };
+  }
+
+  const byExpiry = new Map<number, DeribitOptionRawQuote[]>();
+  let parsedCount = 0;
+  for (let i = 0; i < options.length; i++) {
+    const o = options[i];
+    const tDays = (o.expiryMs - nowMs) / DAY_MS;
+    if (tDays < 1.5 || tDays > 365) continue;
+    if (o.markIvPct <= 5 || o.markIvPct > 300 || o.underlyingPrice <= 100) continue;
+    // Skip dead/untraded far-OTM quotes when liquidity exists
+    if (o.openInterest <= 0 && o.volume <= 0) continue;
+    const arr = byExpiry.get(o.expiryMs) ?? [];
+    arr.push(o);
+    byExpiry.set(o.expiryMs, arr);
+    parsedCount++;
+  }
+
+  const surfaces: ExpirySurfacePoint[] = [];
+  for (const [expiryMs, quotes] of byExpiry.entries()) {
+    const timeYears = (expiryMs - nowMs) / (365.25 * DAY_MS);
+    const callPts: Array<{ delta: number; iv: number }> = [];
+    const putPts: Array<{ delta: number; iv: number }> = [];
+
+    for (const q of quotes) {
+      const delta = black76Delta(
+        q.underlyingPrice,
+        q.strike,
+        timeYears,
+        q.markIvPct / 100,
+        q.optionType
+      );
+      if (q.optionType === 'C' && delta > 0.05 && delta < 0.95) {
+        callPts.push({ delta, iv: q.markIvPct });
+      } else if (q.optionType === 'P' && delta < -0.05 && delta > -0.95) {
+        putPts.push({ delta, iv: q.markIvPct });
+      }
+    }
+
+    if (callPts.length < 3 && putPts.length < 3) continue;
+    callPts.sort((a, b) => a.delta - b.delta);
+    putPts.sort((a, b) => a.delta - b.delta);
+
+    const callAtm = interpolateIvAtDelta(callPts, 0.5);
+    const putAtm = interpolateIvAtDelta(putPts, -0.5);
+    const atmIvPct =
+      callAtm !== null && putAtm !== null
+        ? (callAtm + putAtm) * 0.5
+        : callAtm ?? putAtm;
+    if (atmIvPct === null || !Number.isFinite(atmIvPct)) continue;
+
+    const put25 = interpolateIvAtDelta(putPts, -0.25);
+    const call25 = interpolateIvAtDelta(callPts, 0.25);
+    const skew25d =
+      put25 !== null && call25 !== null && Number.isFinite(put25 - call25)
+        ? put25 - call25
+        : null;
+
+    surfaces.push({ timeYears, atmIvPct, skew25d });
+  }
+
+  surfaces.sort((a, b) => a.timeYears - b.timeYears);
+  if (surfaces.length === 0) {
+    return { skew25d: null, iv7d: null, iv30d: null, ivTermSpreadPct: null, parsedCount };
+  }
+
+  const iv7d = interpolateConstantMaturityIv(surfaces, 7 / 365.25);
+  const iv30d = interpolateConstantMaturityIv(surfaces, 30 / 365.25);
+  const skew25d = interpolateConstantMaturitySkew(surfaces, 30 / 365.25);
+  const ivTermSpreadPct =
+    iv7d !== null && iv30d !== null ? iv7d - iv30d : null;
+
+  return { skew25d, iv7d, iv30d, ivTermSpreadPct, parsedCount };
+}
+
+export function computeDerivativesSnapshot(
+  raw: DerivativesRawPayload,
+  btcMarketCapUsd: number,
+  source: string,
+  tier: 'FREE' | 'PAID_KEY',
+  fetchedAtMs: number
+): DerivativesSnapshot {
+  const aggregatedOiUsd = raw.venues.reduce((s, v) => s + v.oiUsd, 0);
+  const oiWeightedFundingAnnPct =
+    aggregatedOiUsd > 0
+      ? raw.venues.reduce((s, v) => s + v.oiUsd * v.fundingAnnPct, 0) / aggregatedOiUsd
+      : 0;
+  const oiToMcapPct =
+    btcMarketCapUsd > 1e9 ? (aggregatedOiUsd / btcMarketCapUsd) * 100 : 0;
+
+  const todayStr = formatDateUtc(Math.floor(fetchedAtMs / 1000));
+  const oiHist = raw.oiHistory30d.slice();
+  if (aggregatedOiUsd > 1e6) {
+    if (oiHist.length > 0 && oiHist[oiHist.length - 1].dateStr === todayStr) {
+      oiHist[oiHist.length - 1] = { dateStr: todayStr, oiUsd: aggregatedOiUsd };
+    } else {
+      oiHist.push({ dateStr: todayStr, oiUsd: aggregatedOiUsd });
+    }
+  }
+
+  let oiChange7dPct: number | null = null;
+  let oiDrawdown30dPct: number | null = null;
+  if (oiHist.length >= 2) {
+    const latestOi = oiHist[oiHist.length - 1].oiUsd;
+    if (oiHist.length >= 8) {
+      const prev7 = oiHist[oiHist.length - 8].oiUsd;
+      if (prev7 > 0) oiChange7dPct = ((latestOi - prev7) / prev7) * 100;
+    }
+    let peak30 = 0;
+    for (const p of oiHist) if (p.oiUsd > peak30) peak30 = p.oiUsd;
+    if (peak30 > 0) {
+      oiDrawdown30dPct = Math.min(0, ((latestOi - peak30) / peak30) * 100);
+    }
+  }
+
+  const surface = computeDeribitSurface(raw.options, fetchedAtMs);
+
+  // RED FLAG: CROWDED LEVERAGE (> +25% ann funding + rising OI/MCap)
+  const risingOi =
+    (oiChange7dPct !== null && oiChange7dPct > 0) ||
+    (oiChange7dPct === null && oiToMcapPct > 1.25);
+  const crowdedLeverageFlag = oiWeightedFundingAnnPct > 25 && risingOi;
+
+  // GREEN FLAG: CAPITULATION / FLUSH BUY (funding < 0% after >= 15% OI wipeout OR 7D IV > 30D IV backwardation)
+  const oiWipeoutFlush =
+    oiWeightedFundingAnnPct < 0 &&
+    ((oiDrawdown30dPct !== null && oiDrawdown30dPct <= -15) ||
+      (oiChange7dPct !== null && oiChange7dPct <= -15));
+  const backwardationSpike =
+    surface.ivTermSpreadPct !== null && surface.ivTermSpreadPct > 0;
+  const capitulationFlushFlag = oiWipeoutFlush || backwardationSpike;
+  const capitulationReason =
+    oiWipeoutFlush && backwardationSpike
+      ? 'DUAL CAPITULATION'
+      : oiWipeoutFlush
+        ? 'OI WIPEOUT + NEG FUNDING'
+        : backwardationSpike
+          ? '7D>30D IV BACKWARDATION'
+          : null;
+
+  return {
+    venues: raw.venues,
+    oiWeightedFundingAnnPct,
+    aggregatedOiUsd,
+    oiToMcapPct,
+    oiChange7dPct,
+    oiDrawdown30dPct,
+    oiHistory30d: oiHist.slice(-30),
+    fundingHistory30d: raw.fundingHistory30d.slice(-30),
+    deribitSkew25d: surface.skew25d,
+    deribitIv7d: surface.iv7d,
+    deribitIv30d: surface.iv30d,
+    ivTermSpreadPct: surface.ivTermSpreadPct,
+    dvolIndex: raw.dvolIndex,
+    optionsParsedCount: surface.parsedCount,
+    crowdedLeverageFlag,
+    capitulationFlushFlag,
+    capitulationReason,
+    source,
+    tier,
+    cadence: 'INTRADAY',
+    asOfDateStr: todayStr,
+    lastUpdatedMs: fetchedAtMs,
+    isLive: raw.venues.length > 0 || surface.parsedCount > 0,
+  };
+}
+
+// =============================================================================
+// TAB 3: ON-CHAIN VALUATION & SUPPLY ABSORPTION FLOWS
+// =============================================================================
+
+export function computeOnChainFlowsSnapshot(params: {
+  history: readonly DailyBtcPoint[];
+  livePrice: number;
+  dailyIssuanceBtc: number;
+  coinMetricsMvrv: CoinMetricsMvrvPayload | null;
+  snapshot: OnChainFlowsSnapshotFile | null;
+  offshoreQuote: OffshoreSpotQuote | null;
+  premiumHistory: ReadonlyArray<{ timestampMs: number; premiumPct: number }>;
+  stablecoins: StablecoinSupplyPayload | null;
+  stablecoinsAsOf: string;
+  stablecoinsUpdatedMs: number;
+}): OnChainFlowsSnapshot {
+  const {
+    history,
+    livePrice,
+    dailyIssuanceBtc,
+    coinMetricsMvrv,
+    snapshot,
+    offshoreQuote,
+    premiumHistory,
+    stablecoins,
+    stablecoinsAsOf,
+    stablecoinsUpdatedMs,
+  } = params;
+
+  const now = Date.now();
+  const todayStr = formatDateUtc(Math.floor(now / 1000));
+  const latestCandle = history[history.length - 1];
+  const price = livePrice > 0 ? livePrice : latestCandle?.close ?? 65_000;
+
+  // Build date -> BTC close lookup for converting USD-only ETF flows into BTC
+  const btcCloseByDate = new Map<string, number>();
+  for (let i = 0; i < history.length; i++) {
+    btcCloseByDate.set(history[i].dateStr, history[i].close);
+  }
+
+  // 1. MVRV (Prefer Paid Glassnode -> CoinMetrics Live T-1 -> BGeometrics 7D lag)
+  const snapOnchain = snapshot?.onchain ?? null;
+  const hasPaidMvrv =
+    snapOnchain !== null &&
+    snapOnchain.tier === 'PAID_KEY' &&
+    snapOnchain.mvrv.length > 0;
+  let mvrvVal = 1.5;
+  let mvrvSource = 'SYNCING...';
+  let mvrvTier: 'FREE' | 'PAID_KEY' = 'FREE';
+  let mvrvDelayed = false;
+  let mvrvLagDays = 0;
+  let mvrvAsOf = todayStr;
+  let mvrvHistory: DateValuePoint[] = [];
+
+  if (hasPaidMvrv && snapOnchain) {
+    mvrvHistory = snapOnchain.mvrv;
+    mvrvVal = mvrvHistory[mvrvHistory.length - 1].value;
+    mvrvSource = `${snapOnchain.source} (ENTITY-ADJ)`;
+    mvrvTier = 'PAID_KEY';
+    mvrvDelayed = false;
+    mvrvLagDays = 0;
+    mvrvAsOf = mvrvHistory[mvrvHistory.length - 1].date;
+  } else if (coinMetricsMvrv && coinMetricsMvrv.mvrvHistory.length > 0) {
+    mvrvHistory = coinMetricsMvrv.mvrvHistory;
+    // Live-adjust latest CoinMetrics T-1 MVRV by spot / T-1 close ratio so it breathes with live price!
+    const cmLast = mvrvHistory[mvrvHistory.length - 1];
+    const refClose = btcCloseByDate.get(cmLast.date) ?? latestCandle?.close ?? price;
+    mvrvVal = refClose > 0 ? cmLast.value * (price / refClose) : cmLast.value;
+    mvrvSource = 'COINMETRICS MVRV (T-1)';
+    mvrvTier = 'FREE';
+    mvrvDelayed = false;
+    mvrvLagDays = 1;
+    mvrvAsOf = cmLast.date;
+  } else if (snapOnchain && snapOnchain.mvrv.length > 0) {
+    mvrvHistory = snapOnchain.mvrv;
+    mvrvVal = mvrvHistory[mvrvHistory.length - 1].value;
+    mvrvSource = snapOnchain.isDelayedFreeTier
+      ? `${snapOnchain.source} (${snapOnchain.lagDays}D LAG)`
+      : snapOnchain.source;
+    mvrvDelayed = snapOnchain.isDelayedFreeTier;
+    mvrvLagDays = snapOnchain.lagDays;
+    mvrvAsOf = mvrvHistory[mvrvHistory.length - 1].date;
+  }
+
+  // 2. STH Realized Price & STH-SOPR
+  const liveProxyPrice = latestCandle?.sth155d ?? price;
+  const snapSthRp = snapOnchain?.sthRealizedPrice ?? [];
+  const snapSthSopr = snapOnchain?.sthSopr ?? [];
+  const hasExternalSthRp = snapSthRp.length > 0;
+  const sthRpVal = hasExternalSthRp
+    ? snapSthRp[snapSthRp.length - 1].value
+    : liveProxyPrice;
+  const sthSoprVal = snapSthSopr.length > 0 ? snapSthSopr[snapSthSopr.length - 1].value : null;
+  const priceToSthRpRatio = safeDiv(price, sthRpVal, 1);
+  const sthDistPct = (priceToSthRpRatio - 1) * 100;
+  const sthDipBuySignal =
+    sthDistPct >= -5.0 &&
+    sthDistPct <= 4.0 &&
+    (sthSoprVal === null || (sthSoprVal >= 0.94 && sthSoprVal <= 1.04));
+
+  const sthSource = hasExternalSthRp && snapOnchain
+    ? snapOnchain.isDelayedFreeTier
+      ? `${snapOnchain.source} (${snapOnchain.lagDays}D LAG) + 155D PROXY`
+      : snapOnchain.source
+    : '155D STH PROXY (LIVE)';
+
+  // 3. LTH 30D Net Position Change
+  const lthHist = snapOnchain?.lthNetPositionChange30d ?? [];
+  const lthLatest = lthHist.length > 0 ? lthHist[lthHist.length - 1] : null;
+  const lthChange = lthLatest ? lthLatest.value : null;
+  const lthStance: 'ACCUMULATING' | 'DISTRIBUTING' | 'NEUTRAL' | 'UNAVAILABLE' =
+    lthChange === null
+      ? 'UNAVAILABLE'
+      : lthChange > 15_000
+        ? 'ACCUMULATING'
+        : lthChange < -15_000
+          ? 'DISTRIBUTING'
+          : 'NEUTRAL';
+
+  // 4. 5 US-Trading-Day Rolling Spot BTC ETF Net Flows vs ~450 BTC/day Mined Issuance
+  const rawEtf = snapshot?.etfFlows?.daily ?? [];
+  const normalizedEtf: EtfFlowDailyPoint[] = rawEtf
+    .map((pt) => {
+      const refBtcPrice = btcCloseByDate.get(pt.date) ?? price;
+      const btcVal =
+        pt.netFlowBtc !== null && Number.isFinite(pt.netFlowBtc)
+          ? pt.netFlowBtc
+          : pt.netFlowUsdM !== null && Number.isFinite(pt.netFlowUsdM) && refBtcPrice > 0
+            ? (pt.netFlowUsdM * 1_000_000) / refBtcPrice
+            : null;
+      const usdMVal =
+        pt.netFlowUsdM !== null && Number.isFinite(pt.netFlowUsdM)
+          ? pt.netFlowUsdM
+          : btcVal !== null
+            ? (btcVal * refBtcPrice) / 1_000_000
+            : null;
+      return {
+        date: pt.date,
+        netFlowUsdM: usdMVal,
+        netFlowBtc: btcVal,
+      };
+    })
+    .filter((pt) => pt.netFlowBtc !== null || pt.netFlowUsdM !== null)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+  const last5TradingDays = normalizedEtf.slice(-5);
+  let rolling5dNetBtc = 0;
+  let rolling5dNetUsdM = 0;
+  for (const pt of last5TradingDays) {
+    rolling5dNetBtc += pt.netFlowBtc ?? 0;
+    rolling5dNetUsdM += pt.netFlowUsdM ?? 0;
+  }
+  const avgDaily5dBtc =
+    last5TradingDays.length > 0 ? rolling5dNetBtc / last5TradingDays.length : 0;
+  const safeIssuance = Math.max(1, dailyIssuanceBtc > 0 ? dailyIssuanceBtc : 450);
+  const absorptionMultiple = avgDaily5dBtc / safeIssuance;
+
+  // 5. Coinbase vs Offshore Spot Premium % (strict < 60_000ms timestamp sync guard!)
+  let premiumPct: number | null = null;
+  let syncDeltaMs = 0;
+  if (
+    offshoreQuote &&
+    offshoreQuote.coinbasePrice !== null &&
+    offshoreQuote.offshorePrice !== null &&
+    offshoreQuote.offshorePrice > 0
+  ) {
+    syncDeltaMs = Math.abs(offshoreQuote.coinbaseTsMs - offshoreQuote.offshoreTsMs);
+    if (syncDeltaMs < 60_000) {
+      premiumPct =
+        ((offshoreQuote.coinbasePrice - offshoreQuote.offshorePrice) /
+          offshoreQuote.offshorePrice) *
+        100;
+    }
+  }
+
+  return {
+    mvrv: {
+      value: mvrvVal,
+      zone: getMvrvZone(mvrvVal),
+      isTopAlert: mvrvVal > 3.0,
+      isDeepValueAlert: mvrvVal < 1.0,
+      source: mvrvSource,
+      tier: mvrvTier,
+      isDelayedFreeTier: mvrvDelayed,
+      lagDays: mvrvLagDays,
+      asOfDateStr: mvrvAsOf,
+      history: mvrvHistory.slice(-365),
+    },
+    sth: {
+      realizedPrice: sthRpVal,
+      liveProxyPrice,
+      sopr: sthSoprVal,
+      priceToSthRpRatio,
+      distancePct: sthDistPct,
+      dipBuySignal: sthDipBuySignal,
+      source: sthSource,
+      isProxy: !hasExternalSthRp,
+      isDelayedFreeTier: Boolean(hasExternalSthRp && snapOnchain?.isDelayedFreeTier),
+      lagDays: hasExternalSthRp && snapOnchain ? snapOnchain.lagDays : 0,
+      asOfDateStr: hasExternalSthRp
+        ? snapSthRp[snapSthRp.length - 1].date
+        : latestCandle?.dateStr ?? todayStr,
+      rpHistory: snapSthRp.slice(-365),
+      soprHistory: snapSthSopr.slice(-365),
+    },
+    lthNetPosition30d: {
+      btcChange30d: lthChange,
+      stance: lthStance,
+      source:
+        lthLatest && snapOnchain
+          ? snapOnchain.isDelayedFreeTier
+            ? `${snapOnchain.source} (${snapOnchain.lagDays}D LAG)`
+            : snapOnchain.source
+          : 'REQUIRES ONCHAIN FEED',
+      isDelayedFreeTier: Boolean(snapOnchain?.isDelayedFreeTier),
+      lagDays: snapOnchain?.lagDays ?? 0,
+      asOfDateStr: lthLatest?.date ?? todayStr,
+      history: lthHist.slice(-180),
+    },
+    etfFlows: {
+      rolling5dNetBtc,
+      rolling5dNetUsdM,
+      avgDaily5dBtc,
+      dailyIssuanceBtc: safeIssuance,
+      absorptionMultiple,
+      bullishAbsorptionFlag: absorptionMultiple > 2.0,
+      daily: normalizedEtf.slice(-30),
+      source: snapshot?.etfFlows?.source ?? 'SYNCING...',
+      tier: snapshot?.etfFlows?.tier ?? 'FREE',
+      cadence: 'DAILY',
+      asOfDateStr:
+        normalizedEtf[normalizedEtf.length - 1]?.date ??
+        snapshot?.etfFlows?.asOfDate ??
+        todayStr,
+      lastUpdatedMs: snapshot?.generatedAtMs ?? 0,
+      isLive: normalizedEtf.length > 0,
+    },
+    coinbasePremium: {
+      premiumPct,
+      coinbasePrice: offshoreQuote?.coinbasePrice ?? null,
+      offshorePrice: offshoreQuote?.offshorePrice ?? null,
+      offshoreVenueLabel: offshoreQuote?.offshoreVenueLabel ?? 'OFFSHORE',
+      institutionalBuyFlag: premiumPct !== null && premiumPct > 0.05,
+      syncDeltaMs,
+      history: premiumHistory.slice(-60),
+      lastUpdatedMs: offshoreQuote ? Math.max(offshoreQuote.coinbaseTsMs, offshoreQuote.offshoreTsMs) : 0,
+      isLive: premiumPct !== null,
+    },
+    stablecoins: {
+      totalMcapUsdB: stablecoins?.totalMcapUsdB ?? 0,
+      change30dUsdB: stablecoins?.change30dUsdB ?? 0,
+      change30dPct: stablecoins?.change30dPct ?? 0,
+      expandingFlag: (stablecoins?.change30dPct ?? 0) > 0,
+      history90d: stablecoins?.history90d ?? [],
+      source: stablecoins ? 'DEFILLAMA' : 'SYNCING...',
+      cadence: 'DAILY',
+      asOfDateStr: stablecoinsAsOf || todayStr,
+      lastUpdatedMs: stablecoinsUpdatedMs,
+      isLive: stablecoins !== null,
+    },
+    lastUpdatedMs: now,
+  };
+}
+
+// =============================================================================
+// TAB 4: MACRO PLUMBING (EXACT UNIT-NORMALIZED US NET LIQUIDITY, G3, SOFR-IORB)
+// =============================================================================
+
+export function computeMacroPlumbingSnapshot(
+  macroFile: MacroSnapshotFile | null,
+  liveTreasuryNyFed: LiveTreasuryAndNyFedPayload | null,
+  sourceLabel: string
+): MacroPlumbingSnapshot {
+  const now = Date.now();
+  const todayStr = formatDateUtc(Math.floor(now / 1000));
+
+  const walclSeries = macroFile?.series?.WALCL ?? [];
+  const wdtgalSeries = macroFile?.series?.WDTGAL ?? [];
+  const fredRrpSeries = macroFile?.series?.RRPONTSYD ?? [];
+  const ecbSeries = macroFile?.series?.ECBASSETSW ?? [];
+  const bojSeries = macroFile?.series?.JPNASSETS ?? [];
+  const eurUsdSeries = macroFile?.series?.DEXUSEU ?? [];
+  const usdJpySeries = macroFile?.series?.DEXJPUS ?? [];
+  const tipsSeries = macroFile?.series?.DFII10 ?? [];
+  const dxyBroadSeries = macroFile?.series?.DTWEXBGS ?? [];
+  const reservesSeries = macroFile?.series?.WRESBAL ?? [];
+  const fredSofrSeries = macroFile?.series?.SOFR ?? [];
+  const iorbSeries = macroFile?.series?.IORB ?? [];
+
+  // Merge FRED weekly WDTGAL (Millions USD) with live daily US Treasury Fiscal Data TGA (Millions USD)
+  const dailyTga = liveTreasuryNyFed?.dailyTgaMillionsUsd ?? macroFile?.dailyTgaMillionsUsd ?? [];
+  const mergedTga = mergeDateSeries(wdtgalSeries, dailyTga);
+  const usingDailyTga =
+    dailyTga.length > 0 &&
+    (wdtgalSeries.length === 0 ||
+      dailyTga[dailyTga.length - 1].date >= wdtgalSeries[wdtgalSeries.length - 1].date);
+
+  // Merge FRED RRPONTSYD (Billions USD) with live NY Fed ON RRP (Billions USD)
+  const liveRrp = liveTreasuryNyFed?.nyFedRrpBillionsUsd ?? [];
+  const mergedRrp = mergeDateSeries(fredRrpSeries, liveRrp);
+  const usingDailyRrp =
+    liveRrp.length > 0 &&
+    (fredRrpSeries.length === 0 ||
+      liveRrp[liveRrp.length - 1].date >= fredRrpSeries[fredRrpSeries.length - 1].date);
+
+  // Build US Net Liquidity timeline: union of WALCL dates + recent daily TGA/RRP dates
+  const netLiqDateSet = new Set<string>();
+  for (const p of walclSeries) netLiqDateSet.add(p.date);
+  for (const p of dailyTga) netLiqDateSet.add(p.date);
+  for (const p of liveRrp) netLiqDateSet.add(p.date);
+  const netLiqDates = Array.from(netLiqDateSet).sort();
+
+  const netLiqHistory: NetLiquidityPoint[] = [];
+  for (let i = 0; i < netLiqDates.length; i++) {
+    const d = netLiqDates[i];
+    const walclM = lookupOnOrBefore(walclSeries, d);
+    const tgaM = lookupOnOrBefore(mergedTga, d);
+    const rrpB = lookupOnOrBefore(mergedRrp, d) ?? 0;
+    if (walclM === null || tgaM === null) continue;
+    const walclB = walclM / 1000;
+    const tgaB = tgaM / 1000;
+    const netLiqB = walclB - tgaB - rrpB;
+    if (Number.isFinite(netLiqB) && netLiqB > 500) {
+      netLiqHistory.push({ dateStr: d, netLiqB, walclB, tgaB, rrpB });
+    }
+  }
+
+  const latestNL = netLiqHistory[netLiqHistory.length - 1] ?? {
+    dateStr: todayStr,
+    netLiqB: 0,
+    walclB: 0,
+    tgaB: 0,
+    rrpB: 0,
+  };
+  const nlAsDatePts: DateValuePoint[] = netLiqHistory.map((p) => ({
+    date: p.dateStr,
+    value: p.netLiqB,
+  }));
+  const nl4w = lookupDaysAgo(nlAsDatePts, 28) ?? latestNL.netLiqB;
+  const nl13w = lookupDaysAgo(nlAsDatePts, 91) ?? latestNL.netLiqB;
+  const roc4wDeltaB = latestNL.netLiqB - nl4w;
+  const roc4wPct = safeDiv(roc4wDeltaB, Math.abs(nl4w), 0) * 100;
+  const roc13wDeltaB = latestNL.netLiqB - nl13w;
+  const roc13wPct = safeDiv(roc13wDeltaB, Math.abs(nl13w), 0) * 100;
+
+  // Global G3 Balance Sheet (USD-converted on weekly WALCL grid; JPNASSETS monthly forward-filled!)
+  // Units verified live (#37):
+  // - WALCL: Millions USD -> / 1000 ($B)
+  // - ECBASSETSW: Millions EUR -> (val / 1000) * DEXUSEU ($B)
+  // - JPNASSETS: 100 Millions JPY (0.1B JPY) -> (val * 0.1) / DEXJPUS ($B)
+  const g3Raw: Array<{
+    dateStr: string;
+    totalUsdB: number;
+    fedUsdB: number;
+    ecbUsdB: number;
+    bojUsdB: number;
+    eurUsd: number;
+    usdJpy: number;
+  }> = [];
+
+  for (let i = 0; i < walclSeries.length; i++) {
+    const d = walclSeries[i].date;
+    const fedUsdB = walclSeries[i].value / 1000;
+    const ecbM = lookupOnOrBefore(ecbSeries, d);
+    const boj100M = lookupOnOrBefore(bojSeries, d);
+    const eurUsd = lookupOnOrBefore(eurUsdSeries, d);
+    const usdJpy = lookupOnOrBefore(usdJpySeries, d);
+    if (ecbM === null || boj100M === null || !eurUsd || eurUsd <= 0 || !usdJpy || usdJpy <= 0) {
+      continue;
+    }
+    const ecbUsdB = (ecbM / 1000) * eurUsd;
+    const bojUsdB = (boj100M * 0.1) / usdJpy;
+    const totalUsdB = fedUsdB + ecbUsdB + bojUsdB;
+    if (Number.isFinite(totalUsdB) && totalUsdB > 5000) {
+      g3Raw.push({ dateStr: d, totalUsdB, fedUsdB, ecbUsdB, bojUsdB, eurUsd, usdJpy });
+    }
+  }
+
+  const g3DatePts: DateValuePoint[] = g3Raw.map((p) => ({ date: p.dateStr, value: p.totalUsdB }));
+  const g3History: G3BalanceSheetPoint[] = g3Raw.map((p) => {
+    const targetYearAgo = formatDateUtc(Math.floor((dateStrToMs(p.dateStr) - 365 * DAY_MS) / 1000));
+    const prevYr = lookupOnOrBefore(g3DatePts, targetYearAgo);
+    const yoyPct = prevYr !== null && prevYr > 0 ? ((p.totalUsdB / prevYr) - 1) * 100 : null;
+    return {
+      dateStr: p.dateStr,
+      totalUsdB: p.totalUsdB,
+      fedUsdB: p.fedUsdB,
+      ecbUsdB: p.ecbUsdB,
+      bojUsdB: p.bojUsdB,
+      yoyPct,
+    };
+  });
+
+  const latestG3Raw = g3Raw[g3Raw.length - 1];
+  const latestG3 = g3History[g3History.length - 1];
+
+  // 10Y TIPS Real Yield (DFII10, %)
+  const latestTips = tipsSeries[tipsSeries.length - 1]?.value ?? 0;
+  const tips4w = lookupDaysAgo(tipsSeries, 28) ?? latestTips;
+  const tipsChange4wBps = (latestTips - tips4w) * 100;
+
+  // Broad USD Index (DTWEXBGS)
+  const latestUsdIdx = dxyBroadSeries[dxyBroadSeries.length - 1]?.value ?? 0;
+  const usdIdx4w = lookupDaysAgo(dxyBroadSeries, 28) ?? latestUsdIdx;
+  const usdIdxChange4wPct = safeDiv(latestUsdIdx - usdIdx4w, usdIdx4w, 0) * 100;
+
+  // Bank Reserves (WRESBAL: Millions USD -> / 1000 for $B)
+  const reservesBSeries: DateValuePoint[] = reservesSeries.map((p) => ({
+    date: p.date,
+    value: p.value / 1000,
+  }));
+  const latestReservesB = reservesBSeries[reservesBSeries.length - 1]?.value ?? 0;
+  const reserves4wB = lookupDaysAgo(reservesBSeries, 28) ?? latestReservesB;
+
+  // Funding Stress: (SOFR - IORB) * 100 bps (Danger > +5 bps)
+  const liveSofr = liveTreasuryNyFed?.nyFedSofrPct ?? [];
+  const mergedSofr = mergeDateSeries(fredSofrSeries, liveSofr);
+  const usingLiveSofr =
+    liveSofr.length > 0 &&
+    (fredSofrSeries.length === 0 ||
+      liveSofr[liveSofr.length - 1].date >= fredSofrSeries[fredSofrSeries.length - 1].date);
+
+  const stressHistory: Array<{
+    dateStr: string;
+    spreadBps: number;
+    sofrPct: number;
+    iorbPct: number;
+  }> = [];
+  for (let i = Math.max(0, mergedSofr.length - 180); i < mergedSofr.length; i++) {
+    const s = mergedSofr[i];
+    const iorb = lookupOnOrBefore(iorbSeries, s.date);
+    if (iorb === null) continue;
+    stressHistory.push({
+      dateStr: s.date,
+      spreadBps: (s.value - iorb) * 100,
+      sofrPct: s.value,
+      iorbPct: iorb,
+    });
+  }
+  const latestStress = stressHistory[stressHistory.length - 1] ?? {
+    dateStr: todayStr,
+    spreadBps: 0,
+    sofrPct: mergedSofr[mergedSofr.length - 1]?.value ?? 0,
+    iorbPct: iorbSeries[iorbSeries.length - 1]?.value ?? 0,
+  };
+
+  const isLive = netLiqHistory.length > 0 || stressHistory.length > 0;
+  return {
+    usNetLiquidity: {
+      latestB: latestNL.netLiqB,
+      walclB: latestNL.walclB,
+      tgaB: latestNL.tgaB,
+      tgaSource: usingDailyTga ? 'FISCAL_DATA_DAILY' : 'FRED_WDTGAL',
+      tgaAsOfDate: mergedTga[mergedTga.length - 1]?.date ?? latestNL.dateStr,
+      rrpB: latestNL.rrpB,
+      rrpSource: usingDailyRrp ? 'NYFED_DAILY' : 'FRED_RRPONTSYD',
+      roc4wPct,
+      roc4wDeltaB,
+      roc13wPct,
+      roc13wDeltaB,
+      history: netLiqHistory.slice(-150),
+      asOfDateStr: latestNL.dateStr,
+      cadence: usingDailyTga ? 'DAILY' : 'WEEKLY_H41',
+    },
+    g3BalanceSheet: {
+      totalUsdB: latestG3?.totalUsdB ?? 0,
+      fedUsdB: latestG3?.fedUsdB ?? 0,
+      ecbUsdB: latestG3?.ecbUsdB ?? 0,
+      bojUsdB: latestG3?.bojUsdB ?? 0,
+      yoyPct: latestG3?.yoyPct ?? 0,
+      eurUsdUsed: latestG3Raw?.eurUsd ?? 1.08,
+      usdJpyUsed: latestG3Raw?.usdJpy ?? 155,
+      history: g3History.slice(-104),
+      asOfDateStr: latestG3?.dateStr ?? todayStr,
+      cadence: 'WEEKLY_H41',
+    },
+    realYield10y: {
+      latestPct: latestTips,
+      change4wBps: tipsChange4wBps,
+      history: tipsSeries.slice(-260),
+      asOfDateStr: tipsSeries[tipsSeries.length - 1]?.date ?? todayStr,
+    },
+    broadUsd: {
+      latestIndex: latestUsdIdx,
+      change4wPct: usdIdxChange4wPct,
+      history: dxyBroadSeries.slice(-260),
+      asOfDateStr: dxyBroadSeries[dxyBroadSeries.length - 1]?.date ?? todayStr,
+    },
+    bankReserves: {
+      latestB: latestReservesB,
+      change4wB: latestReservesB - reserves4wB,
+      adequateFloorB: 3000,
+      history: reservesBSeries.slice(-120),
+      asOfDateStr: reservesBSeries[reservesBSeries.length - 1]?.date ?? todayStr,
+    },
+    fundingStress: {
+      sofrPct: latestStress.sofrPct,
+      iorbPct: latestStress.iorbPct,
+      spreadBps: latestStress.spreadBps,
+      dangerFlag: latestStress.spreadBps > 5.0,
+      sofrSource: usingLiveSofr ? 'NYFED_DAILY' : 'FRED_SOFR',
+      history: stressHistory.slice(-120),
+      asOfDateStr: latestStress.dateStr,
+    },
+    source: sourceLabel,
+    cadence: usingDailyTga || usingLiveSofr ? 'DAILY' : 'WEEKLY_H41',
+    lastUpdatedMs: macroFile?.generatedAtMs || now,
+    isLive,
+  };
+}
+
+// =============================================================================
+// TAB 5: CROSS-ASSET REGIMES, RELATIVE STRENGTH (200D SMA) & 30D CORRELATION
+// =============================================================================
+
+export function computeRelativeStrengthRatio(
+  pairLabel: 'BTC / XAU' | 'BTC / NDX',
+  unitLabel: 'OZ' | 'RATIO',
+  btcHistory: readonly DailyBtcPoint[],
+  assetSeries: readonly DateValuePoint[],
+  liveBtcPrice: number,
+  liveAssetPrice: number | null
+): RelativeStrengthSummary {
+  const todayStr =
+    btcHistory[btcHistory.length - 1]?.dateStr ?? formatDateUtc(Math.floor(Date.now() / 1000));
+  const safeBtc = liveBtcPrice > 0 ? liveBtcPrice : btcHistory[btcHistory.length - 1]?.close ?? 65_000;
+
+  if (btcHistory.length < 10 || assetSeries.length < 10) {
+    const fallbackRatio =
+      liveAssetPrice && liveAssetPrice > 0 ? safeBtc / liveAssetPrice : 0;
+    return {
+      pairLabel,
+      unitLabel,
+      latestRatio: fallbackRatio,
+      sma200d: null,
+      aboveSma200d: false,
+      distanceFrom200dPct: 0,
+      high2Y: fallbackRatio,
+      low2Y: fallbackRatio,
+      pctOf2YRange: 50,
+      change1YPct: null,
+      history: fallbackRatio > 0 ? [{ dateStr: todayStr, ratio: fallbackRatio, sma200d: null }] : [],
+      asOfDateStr: todayStr,
+      isLive: false,
+    };
+  }
+
+  // Exact trading-date inner join (ZERO weekend forward-filling!)
+  const btcByDate = new Map<string, number>();
+  for (let i = 0; i < btcHistory.length; i++) {
+    if (btcHistory[i].close > 0) btcByDate.set(btcHistory[i].dateStr, btcHistory[i].close);
+  }
+
+  const aligned: Array<{ dateStr: string; ratio: number }> = [];
+  for (let i = 0; i < assetSeries.length; i++) {
+    const a = assetSeries[i];
+    if (!Number.isFinite(a.value) || a.value <= 0) continue;
+    const btcClose = btcByDate.get(a.date);
+    if (btcClose && btcClose > 0) {
+      aligned.push({ dateStr: a.date, ratio: btcClose / a.value });
+    }
+  }
+  aligned.sort((a, b) => (a.dateStr < b.dateStr ? -1 : a.dateStr > b.dateStr ? 1 : 0));
+
+  // Append/update live spot ratio when liveAssetPrice is known
+  const lastAssetVal =
+    liveAssetPrice && liveAssetPrice > 0
+      ? liveAssetPrice
+      : assetSeries[assetSeries.length - 1].value;
+  const liveRatio = lastAssetVal > 0 ? safeBtc / lastAssetVal : aligned[aligned.length - 1]?.ratio ?? 0;
+  if (aligned.length > 0 && liveRatio > 0) {
+    if (aligned[aligned.length - 1].dateStr === todayStr) {
+      aligned[aligned.length - 1] = { dateStr: todayStr, ratio: liveRatio };
+    } else if (todayStr > aligned[aligned.length - 1].dateStr) {
+      aligned.push({ dateStr: todayStr, ratio: liveRatio });
+    }
+  }
+
+  // Rolling 200-period SMA on the aligned daily series
+  const n = aligned.length;
+  const prefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + aligned[i].ratio;
+
+  const fullPts: RelativeStrengthPoint[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const sma200d = i + 1 >= 200 ? (prefix[i + 1] - prefix[i + 1 - 200]) / 200 : null;
+    fullPts[i] = { dateStr: aligned[i].dateStr, ratio: aligned[i].ratio, sma200d };
+  }
+
+  const recent = fullPts.slice(-520); // ~2Y of trading days
+  let high2Y = recent[0]?.ratio ?? liveRatio;
+  let low2Y = recent[0]?.ratio ?? liveRatio;
+  for (let i = 1; i < recent.length; i++) {
+    if (recent[i].ratio > high2Y) high2Y = recent[i].ratio;
+    if (recent[i].ratio < low2Y) low2Y = recent[i].ratio;
+  }
+
+  const latestPt = recent[recent.length - 1];
+  const latestRatio = latestPt?.ratio ?? liveRatio;
+  const sma200d = latestPt?.sma200d ?? null;
+  const aboveSma200d = sma200d !== null ? latestRatio >= sma200d : false;
+  const distanceFrom200dPct =
+    sma200d !== null && sma200d > 0 ? ((latestRatio - sma200d) / sma200d) * 100 : 0;
+  const pctOf2YRange =
+    high2Y > low2Y ? clamp(((latestRatio - low2Y) / (high2Y - low2Y)) * 100, 0, 100) : 50;
+
+  let change1YPct: number | null = null;
+  const target1yStr = formatDateUtc(
+    Math.floor((dateStrToMs(latestPt?.dateStr ?? todayStr) - 365 * DAY_MS) / 1000)
+  );
+  const pt1y = recent.find((p) => p.dateStr >= target1yStr);
+  if (pt1y && pt1y.ratio > 0 && pt1y.dateStr < (latestPt?.dateStr ?? todayStr)) {
+    change1YPct = ((latestRatio - pt1y.ratio) / pt1y.ratio) * 100;
+  }
+
+  // Downsample smoothly to <= 180 points for crisp chart rendering while preserving end
+  const stride = Math.max(1, Math.floor(recent.length / 175));
+  const sampled: RelativeStrengthPoint[] = [];
+  for (let i = 0; i < recent.length; i++) {
+    if (i === 0 || i === recent.length - 1 || i % stride === 0) {
+      sampled.push(recent[i]);
+    }
+  }
+
+  return {
+    pairLabel,
+    unitLabel,
+    latestRatio,
+    sma200d,
+    aboveSma200d,
+    distanceFrom200dPct,
+    high2Y,
+    low2Y,
+    pctOf2YRange,
+    change1YPct,
+    history: sampled,
+    asOfDateStr: latestPt?.dateStr ?? todayStr,
+    isLive: recent.length >= 10,
+  };
+}
+
+function pearsonCorrelation(xs: readonly number[], ys: readonly number[], start: number, len: number): number {
+  if (len < 10) return 0;
+  const end = start + len;
+  let meanX = 0;
+  let meanY = 0;
+  for (let i = start; i < end; i++) {
+    meanX += xs[i];
+    meanY += ys[i];
+  }
+  meanX /= len;
+  meanY /= len;
+
+  let cov = 0;
+  let varX = 0;
+  let varY = 0;
+  for (let i = start; i < end; i++) {
+    const dx = xs[i] - meanX;
+    const dy = ys[i] - meanY;
+    cov += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+  const denom = Math.sqrt(varX * varY);
+  if (denom < 1e-12) return 0;
+  return clamp(cov / denom, -1, 1);
+}
+
+/**
+ * Computes an unbiased 30-trading-day Rolling Pearson Correlation Matrix (BTC, QQQ, GLD, USD)
+ * via strict inner-join on TradFi trading dates (ZERO weekend forward-filling!).
+ */
+export function computeCorrelationMatrix30d(
+  btcHistory: readonly DailyBtcPoint[],
+  qqqSeries: readonly DateValuePoint[],
+  gldSeries: readonly DateValuePoint[],
+  usdSeries: readonly DateValuePoint[]
+): CorrelationMatrix30d {
+  const todayStr =
+    btcHistory[btcHistory.length - 1]?.dateStr ?? formatDateUtc(Math.floor(Date.now() / 1000));
+  const identityMatrix: CorrelationMatrix30d['matrix'] = [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+    [0, 0, 0, 1],
+  ];
+
+  const btcMap = new Map<string, number>();
+  const qqqMap = new Map<string, number>();
+  const gldMap = new Map<string, number>();
+  const usdMap = new Map<string, number>();
+  for (const p of btcHistory) if (p.close > 0) btcMap.set(p.dateStr, p.close);
+  for (const p of qqqSeries) if (p.value > 0) qqqMap.set(p.date, p.value);
+  for (const p of gldSeries) if (p.value > 0) gldMap.set(p.date, p.value);
+  for (const p of usdSeries) if (p.value > 0) usdMap.set(p.date, p.value);
+
+  // Strict inner-join on common US market trading dates (Monday return naturally captures Fri->Mon for all 4)
+  const commonDates: string[] = [];
+  for (const d of qqqMap.keys()) {
+    if (btcMap.has(d) && gldMap.has(d) && usdMap.has(d)) {
+      commonDates.push(d);
+    }
+  }
+  commonDates.sort();
+
+  if (commonDates.length < 16) {
+    return {
+      labels: ['BTC', 'QQQ', 'GLD', 'USD'],
+      matrix: identityMatrix,
+      btcVsQqq: 0,
+      btcVsGld: 0,
+      btcVsUsd: 0,
+      overlappingDays: commonDates.length,
+      history: [],
+      asOfDateStr: commonDates[commonDates.length - 1] ?? todayStr,
+    };
+  }
+
+  const m = commonDates.length - 1;
+  const retBtc = new Array<number>(m);
+  const retQqq = new Array<number>(m);
+  const retGld = new Array<number>(m);
+  const retUsd = new Array<number>(m);
+  const retDates = new Array<string>(m);
+
+  for (let i = 1; i < commonDates.length; i++) {
+    const dPrev = commonDates[i - 1];
+    const dCurr = commonDates[i];
+    retDates[i - 1] = dCurr;
+    retBtc[i - 1] = Math.log(btcMap.get(dCurr)! / btcMap.get(dPrev)!);
+    retQqq[i - 1] = Math.log(qqqMap.get(dCurr)! / qqqMap.get(dPrev)!);
+    retGld[i - 1] = Math.log(gldMap.get(dCurr)! / gldMap.get(dPrev)!);
+    retUsd[i - 1] = Math.log(usdMap.get(dCurr)! / usdMap.get(dPrev)!);
+  }
+
+  const win = Math.min(30, m);
+  const startLatest = m - win;
+  const seriesArr = [retBtc, retQqq, retGld, retUsd];
+  const mat: CorrelationMatrix30d['matrix'] = [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+    [0, 0, 0, 1],
+  ];
+  for (let r = 0; r < 4; r++) {
+    for (let c = r + 1; c < 4; c++) {
+      const rho = pearsonCorrelation(seriesArr[r], seriesArr[c], startLatest, win);
+      mat[r][c] = rho;
+      mat[c][r] = rho;
+    }
+  }
+
+  const history: Array<{ dateStr: string; btcQqq: number; btcGld: number; btcUsd: number }> = [];
+  const histStart = Math.max(win - 1, m - 90);
+  for (let i = histStart; i < m; i++) {
+    const s = i - win + 1;
+    history.push({
+      dateStr: retDates[i],
+      btcQqq: pearsonCorrelation(retBtc, retQqq, s, win),
+      btcGld: pearsonCorrelation(retBtc, retGld, s, win),
+      btcUsd: pearsonCorrelation(retBtc, retUsd, s, win),
+    });
+  }
+
+  return {
+    labels: ['BTC', 'QQQ', 'GLD', 'USD'],
+    matrix: mat,
+    btcVsQqq: mat[0][1],
+    btcVsGld: mat[0][2],
+    btcVsUsd: mat[0][3],
+    overlappingDays: win,
+    history,
+    asOfDateStr: retDates[m - 1] ?? todayStr,
+  };
+}
+
+export function computeCrossAssetRegimesSnapshot(params: {
+  btcHistory: readonly DailyBtcPoint[];
+  liveBtcPrice: number;
+  liveGoldPriceUsd: number | null;
+  circulatingBtc: number;
+  crossAssetFile: CrossAssetSnapshotFile | null;
+  krakenGoldDaily: readonly DateValuePoint[];
+  frankfurterUsdjpy: readonly DateValuePoint[];
+  broadUsdFallback: readonly DateValuePoint[];
+  sourceLabel: string;
+}): CrossAssetRegimesSnapshot {
+  const {
+    btcHistory,
+    liveBtcPrice,
+    liveGoldPriceUsd,
+    circulatingBtc,
+    crossAssetFile,
+    krakenGoldDaily,
+    frankfurterUsdjpy,
+    broadUsdFallback,
+    sourceLabel,
+  } = params;
+
+  const now = Date.now();
+  const todayStr = formatDateUtc(Math.floor(now / 1000));
+
+  // 1. US HY OAS (BAMLH0A0HYM2 is in PERCENT -> multiply by 100 for bps!)
+  const hyRaw = crossAssetFile?.hyOasPct ?? [];
+  const hyBpsPts: DateValuePoint[] = hyRaw.map((p) => ({
+    date: p.date,
+    value: p.value * 100,
+  }));
+  const latestHyBps = hyBpsPts[hyBpsPts.length - 1]?.value ?? 0;
+  const hy4wBps = lookupDaysAgo(hyBpsPts, 28) ?? latestHyBps;
+  const hyDelta4wBps = latestHyBps - hy4wBps;
+  const hyContagionFlag = latestHyBps > 450 || hyDelta4wBps >= 50;
+
+  // 2. FX Carry Unwind (USD/JPY + VIX)
+  const usdjpySeries = mergeDateSeries(
+    mergeDateSeries(crossAssetFile?.usdjpyFred ?? [], frankfurterUsdjpy),
+    crossAssetFile?.yahoo?.USDJPY ?? []
+  );
+  const vixSeries = mergeDateSeries(
+    crossAssetFile?.vixFred ?? [],
+    crossAssetFile?.yahoo?.VIX ?? []
+  );
+  const latestUsdjpy = usdjpySeries[usdjpySeries.length - 1]?.value ?? 0;
+  const usdjpy4w = lookupDaysAgo(usdjpySeries, 28) ?? latestUsdjpy;
+  const usdjpyChange4wPct = safeDiv(latestUsdjpy - usdjpy4w, usdjpy4w, 0) * 100;
+  const latestVix = vixSeries[vixSeries.length - 1]?.value ?? 0;
+  const carryUnwindFlag =
+    (usdjpyChange4wPct <= -3.0 && latestVix >= 20) || latestVix >= 28;
+
+  // 3. Relative Strength Ratios: BTC/XAU & BTC/NDX each with 200D SMA
+  const gldSeries = crossAssetFile?.yahoo?.GLD ?? [];
+  const goldDailySeries =
+    krakenGoldDaily.length >= 30
+      ? krakenGoldDaily
+      : gldSeries.map((p) => ({ date: p.date, value: p.value * 10.75 }));
+  const btcXau = computeRelativeStrengthRatio(
+    'BTC / XAU',
+    'OZ',
+    btcHistory,
+    goldDailySeries,
+    liveBtcPrice,
+    liveGoldPriceUsd
+  );
+
+  const ndxSeries =
+    (crossAssetFile?.yahoo?.NDX?.length ?? 0) >= 30
+      ? crossAssetFile!.yahoo.NDX
+      : crossAssetFile?.yahoo?.QQQ ?? [];
+  const btcNdx = computeRelativeStrengthRatio(
+    'BTC / NDX',
+    'RATIO',
+    btcHistory,
+    ndxSeries,
+    liveBtcPrice,
+    null
+  );
+
+  // 4. Compact Gold Parity stat (relocated cleanly from v1!)
+  const safeGoldPrice =
+    liveGoldPriceUsd !== null && liveGoldPriceUsd > 500
+      ? liveGoldPriceUsd
+      : goldDailySeries[goldDailySeries.length - 1]?.value ?? null;
+  const goldMarketCapUsd = ABOVE_GROUND_GOLD_OZ * (safeGoldPrice ?? 2_900);
+  const safeCirc = Math.max(1, circulatingBtc);
+  const btcMcap = Math.max(1, liveBtcPrice) * safeCirc;
+  const btcPctOfGold = safeGoldPrice ? (btcMcap / goldMarketCapUsd) * 100 : null;
+  const goldParityBtcPriceUsd = goldMarketCapUsd / safeCirc;
+
+  // 5. Rolling 30D Pearson Correlation Matrix (BTC, QQQ, GLD, USD)
+  const qqqSeries = crossAssetFile?.yahoo?.QQQ ?? [];
+  const gldForCorr = gldSeries.length >= 30 ? gldSeries : krakenGoldDaily;
+  const usdForCorr =
+    (crossAssetFile?.yahoo?.DXY?.length ?? 0) >= 30
+      ? crossAssetFile!.yahoo.DXY
+      : broadUsdFallback;
+  const correlation30d = computeCorrelationMatrix30d(
+    btcHistory,
+    qqqSeries,
+    gldForCorr,
+    usdForCorr
+  );
+
+  const isLive = hyBpsPts.length > 0 || qqqSeries.length > 0 || krakenGoldDaily.length > 0;
+  return {
+    hyOas: {
+      latestBps: latestHyBps,
+      delta4wBps: hyDelta4wBps,
+      contagionFlag: hyContagionFlag,
+      history: hyBpsPts.slice(-260).map((p) => ({ dateStr: p.date, bps: p.value })),
+      asOfDateStr: hyBpsPts[hyBpsPts.length - 1]?.date ?? todayStr,
+    },
+    fxCarry: {
+      usdjpy: latestUsdjpy,
+      usdjpyChange4wPct,
+      vix: latestVix,
+      carryUnwindFlag,
+      usdjpyHistory: usdjpySeries.slice(-260),
+      vixHistory: vixSeries.slice(-260),
+      asOfDateStr:
+        vixSeries[vixSeries.length - 1]?.date ??
+        usdjpySeries[usdjpySeries.length - 1]?.date ??
+        todayStr,
+    },
+    btcXau,
+    btcNdx,
+    goldParity: {
+      goldPriceUsd: safeGoldPrice,
+      goldMarketCapUsd,
+      btcPctOfGold,
+      goldParityBtcPriceUsd,
+    },
+    correlation30d,
+    source: sourceLabel,
+    cadence: 'DAILY',
+    lastUpdatedMs: crossAssetFile?.generatedAtMs || now,
+    isLive,
+  };
+}
+
+// =============================================================================
+// TAB 1: COMPOSITE REGIME SCORE (0-100) & 4-PILLAR INSTITUTIONAL ENGINE
+// =============================================================================
+
+export function computeCompositeRegime(params: {
+  metrics: BtcMetricsSnapshot;
+  derivatives: DerivativesSnapshot;
+  onchainFlows: OnChainFlowsSnapshot;
+  macroPlumbing: MacroPlumbingSnapshot;
+  crossAsset: CrossAssetRegimesSnapshot;
+  mempool: MempoolSnapshot;
+}): CompositeRegimeSummary {
+  const { metrics, derivatives, onchainFlows, macroPlumbing, crossAsset, mempool } = params;
+  const now = Date.now();
+
+  // ---- PILLAR 1: MACRO PLUMBING (30% weight) ----
+  let macroScore = 50;
+  if (macroPlumbing.isLive) {
+    const nl = macroPlumbing.usNetLiquidity;
+    const g3 = macroPlumbing.g3BalanceSheet;
+    const tips = macroPlumbing.realYield10y.latestPct;
+    const reservesB = macroPlumbing.bankReserves.latestB;
+    const stressBps = macroPlumbing.fundingStress.spreadBps;
+
+    macroScore += clamp(nl.roc13wPct * 4.5, -22, 22);
+    macroScore += clamp(nl.roc4wPct * 3.0, -10, 10);
+    macroScore += clamp(g3.yoyPct * 2.5, -14, 14);
+    macroScore += tips > 2.4 ? -12 : tips < 1.4 ? 10 : (2.0 - tips) * 8;
+    macroScore += reservesB > 0 && reservesB < 3000 ? -10 : reservesB >= 3200 ? 6 : 0;
+    if (macroPlumbing.fundingStress.dangerFlag) macroScore -= 18;
+    else if (stressBps <= 0) macroScore += 4;
+    macroScore = clamp(macroScore, 0, 100);
+  }
+  const macroHeadline = !macroPlumbing.isLive
+    ? 'SYNCING FRED & TREASURY...'
+    : macroPlumbing.fundingStress.dangerFlag
+      ? `SOFR-IORB +${macroPlumbing.fundingStress.spreadBps.toFixed(1)}bp STRESS`
+      : macroPlumbing.usNetLiquidity.roc13wPct >= 1.5
+        ? `US NET LIQ +${macroPlumbing.usNetLiquidity.roc13wPct.toFixed(1)}% (13W)`
+        : macroPlumbing.usNetLiquidity.roc13wPct <= -1.5
+          ? `US NET LIQ ${macroPlumbing.usNetLiquidity.roc13wPct.toFixed(1)}% DRAIN`
+          : `G3 YoY ${macroPlumbing.g3BalanceSheet.yoyPct >= 0 ? '+' : ''}${macroPlumbing.g3BalanceSheet.yoyPct.toFixed(1)}% | NET LIQ $${(macroPlumbing.usNetLiquidity.latestB / 1000).toFixed(2)}T`;
+
+  const macroPillar: RegimePillarStatus = {
+    id: 'MACRO_PLUMBING',
+    targetTab: 'MACRO',
+    label: 'MACRO PLUMBING',
+    shortLabel: 'MACRO',
+    weight: 0.3,
+    score: macroScore,
+    stance: getPillarStance(macroScore),
+    headlineTrigger: macroHeadline,
+    detailLine: macroPlumbing.isLive
+      ? `TIPS ${macroPlumbing.realYield10y.latestPct.toFixed(2)}% · SOFR-IORB ${macroPlumbing.fundingStress.spreadBps >= 0 ? '+' : ''}${macroPlumbing.fundingStress.spreadBps.toFixed(1)}bp`
+      : 'US Net Liquidity · G3 · SOFR-IORB',
+    isAvailable: macroPlumbing.isLive,
+    cadence: macroPlumbing.cadence,
+    asOfDateStr: macroPlumbing.usNetLiquidity.asOfDateStr,
+    lastUpdatedMs: macroPlumbing.lastUpdatedMs,
+  };
+
+  // ---- PILLAR 2: CROSS-ASSET STRESS & CONTAGION (25% weight) ----
+  let crossScore = 50;
+  if (crossAsset.isLive) {
+    const oas = crossAsset.hyOas.latestBps;
+    if (oas > 0) {
+      if (oas < 330) crossScore += 18;
+      else if (oas < 400) crossScore += 6;
+      else if (oas <= 450) crossScore -= 10;
+      else crossScore -= 26;
+    }
+    if (crossAsset.hyOas.delta4wBps >= 50) crossScore -= 16;
+    else if (crossAsset.hyOas.delta4wBps <= -25) crossScore += 8;
+
+    const vix = crossAsset.fxCarry.vix;
+    if (vix > 0) {
+      if (crossAsset.fxCarry.carryUnwindFlag) crossScore -= 20;
+      else if (vix < 16) crossScore += 10;
+      else if (vix > 22) crossScore -= 10;
+    }
+    if (crossAsset.btcXau.sma200d !== null) {
+      crossScore += crossAsset.btcXau.aboveSma200d ? 10 : -8;
+    }
+    if (crossAsset.btcNdx.sma200d !== null) {
+      crossScore += crossAsset.btcNdx.aboveSma200d ? 10 : -8;
+    }
+    crossScore = clamp(crossScore, 0, 100);
+  }
+  const crossHeadline = !crossAsset.isLive
+    ? 'SYNCING CREDIT & EQUITIES...'
+    : crossAsset.hyOas.contagionFlag
+      ? `HY OAS CONTAGION (${Math.round(crossAsset.hyOas.latestBps)}bp)`
+      : crossAsset.fxCarry.carryUnwindFlag
+        ? `FX CARRY UNWIND (VIX ${crossAsset.fxCarry.vix.toFixed(1)})`
+        : crossAsset.btcNdx.aboveSma200d && crossAsset.btcXau.aboveSma200d
+          ? 'BTC OUTPERFORMING XAU & NDX'
+          : !crossAsset.btcNdx.aboveSma200d && !crossAsset.btcXau.aboveSma200d
+            ? 'BELOW 200D VS XAU & NDX'
+            : `HY OAS ${Math.round(crossAsset.hyOas.latestBps)}bp · VIX ${crossAsset.fxCarry.vix.toFixed(1)}`;
+
+  const crossPillar: RegimePillarStatus = {
+    id: 'CROSS_ASSET',
+    targetTab: 'CROSS_ASSET',
+    label: 'CROSS-ASSET STRESS',
+    shortLabel: 'CROSS-ASSET',
+    weight: 0.25,
+    score: crossScore,
+    stance: getPillarStance(crossScore),
+    headlineTrigger: crossHeadline,
+    detailLine: crossAsset.isLive
+      ? `30D ρ QQQ ${crossAsset.correlation30d.btcVsQqq >= 0 ? '+' : ''}${crossAsset.correlation30d.btcVsQqq.toFixed(2)} · GLD ${crossAsset.correlation30d.btcVsGld >= 0 ? '+' : ''}${crossAsset.correlation30d.btcVsGld.toFixed(2)}`
+      : 'HY OAS · USD/JPY · VIX · 30D Corr',
+    isAvailable: crossAsset.isLive,
+    cadence: crossAsset.cadence,
+    asOfDateStr: crossAsset.hyOas.asOfDateStr,
+    lastUpdatedMs: crossAsset.lastUpdatedMs,
+  };
+
+  // ---- PILLAR 3: ON-CHAIN VALUATION & SUPPLY ABSORPTION FLOWS (25% weight) ----
+  const onchainAvailable =
+    onchainFlows.etfFlows.isLive ||
+    onchainFlows.stablecoins.isLive ||
+    onchainFlows.mvrv.history.length > 0 ||
+    mempool.isLive;
+  let onchainScore = 50;
+  if (onchainAvailable) {
+    const mvrv = onchainFlows.mvrv.value;
+    if (mvrv < 1.0) onchainScore += 20;
+    else if (mvrv < 1.6) onchainScore += 10;
+    else if (mvrv > 3.0) onchainScore -= 24;
+    else if (mvrv > 2.4) crossScore -= 0; // neutral-warm handled below
+    if (mvrv > 2.4 && mvrv <= 3.0) onchainScore -= 10;
+
+    if (onchainFlows.sth.dipBuySignal) onchainScore += 12;
+    else if (onchainFlows.sth.distancePct > 2) onchainScore += 5;
+    else if (onchainFlows.sth.distancePct < -10) onchainScore -= 6;
+
+    if (onchainFlows.etfFlows.isLive) {
+      const absMult = onchainFlows.etfFlows.absorptionMultiple;
+      if (absMult > 2.0) onchainScore += 18;
+      else if (absMult > 0.5) onchainScore += 8;
+      else if (absMult < -1.0) onchainScore -= 16;
+      else if (absMult < 0) onchainScore -= 8;
+    }
+
+    if (onchainFlows.coinbasePremium.isLive && onchainFlows.coinbasePremium.premiumPct !== null) {
+      const prem = onchainFlows.coinbasePremium.premiumPct;
+      if (prem > 0.05) onchainScore += 10;
+      else if (prem < -0.05) onchainScore -= 10;
+    }
+
+    if (onchainFlows.stablecoins.isLive) {
+      onchainScore += clamp(onchainFlows.stablecoins.change30dPct * 3.0, -12, 12);
+    }
+
+    if (mempool.hashrateRibbonStatus === 'RECOVERY') onchainScore += 10;
+    else if (mempool.hashrateRibbonStatus === 'CAPITULATION') onchainScore -= 6;
+
+    onchainScore = clamp(onchainScore, 0, 100);
+  }
+
+  const onchainHeadline = !onchainAvailable
+    ? 'SYNCING ON-CHAIN & FLOWS...'
+    : onchainFlows.etfFlows.bullishAbsorptionFlag
+      ? `ETF ABSORPTION ${onchainFlows.etfFlows.absorptionMultiple.toFixed(1)}X (>2X)`
+      : onchainFlows.sth.dipBuySignal
+        ? 'STH-RP DIP BUY TEST'
+        : onchainFlows.mvrv.isDeepValueAlert
+          ? `MVRV DEEP VALUE (${onchainFlows.mvrv.value.toFixed(2)})`
+          : onchainFlows.mvrv.isTopAlert
+            ? `MVRV CYCLE TOP (${onchainFlows.mvrv.value.toFixed(2)})`
+            : onchainFlows.coinbasePremium.institutionalBuyFlag
+              ? `CB PREM +${onchainFlows.coinbasePremium.premiumPct!.toFixed(2)}% US BID`
+              : `MVRV ${onchainFlows.mvrv.value.toFixed(2)} · STABLES 30D ${onchainFlows.stablecoins.change30dPct >= 0 ? '+' : ''}${onchainFlows.stablecoins.change30dPct.toFixed(1)}%`;
+
+  const onchainPillar: RegimePillarStatus = {
+    id: 'ONCHAIN_FLOWS',
+    targetTab: 'ONCHAIN',
+    label: 'ON-CHAIN & FLOWS',
+    shortLabel: 'ON-CHAIN',
+    weight: 0.25,
+    score: onchainScore,
+    stance: getPillarStance(onchainScore),
+    headlineTrigger: onchainHeadline,
+    detailLine: `ETF 5D ${onchainFlows.etfFlows.absorptionMultiple.toFixed(1)}x · HASH ${mempool.hashrateRibbonStatus}`,
+    isAvailable: onchainAvailable,
+    cadence: onchainFlows.coinbasePremium.isLive ? 'INTRADAY' : 'DAILY',
+    asOfDateStr: onchainFlows.etfFlows.asOfDateStr || onchainFlows.mvrv.asOfDateStr,
+    lastUpdatedMs: onchainFlows.lastUpdatedMs,
+  };
+
+  // ---- PILLAR 4: DERIVATIVES & VOLATILITY POSITIONING (20% weight) ----
+  const derivAvailable = derivatives.isLive;
+  let derivScore = 50;
+  if (derivAvailable) {
+    // Structural Cowen risk contribution (low risk = bullish asymmetry, high risk = fragile)
+    derivScore += clamp((0.5 - metrics.risk.score) * 32, -16, 16);
+
+    if (derivatives.crowdedLeverageFlag) {
+      derivScore -= 28;
+    } else if (derivatives.capitulationFlushFlag) {
+      derivScore += 22;
+    } else {
+      const f = derivatives.oiWeightedFundingAnnPct;
+      if (f >= 2 && f <= 15) derivScore += 10;
+      else if (f > 18) derivScore -= 12;
+      else if (f < 0) derivScore += 6;
+    }
+
+    if (derivatives.deribitSkew25d !== null) {
+      // High positive put skew reflects hedged/fearful positioning (contrarian constructive)
+      if (derivatives.deribitSkew25d > 10) derivScore += 6;
+      else if (derivatives.deribitSkew25d < -6) derivScore -= 8;
+    }
+    derivScore = clamp(derivScore, 0, 100);
+  }
+
+  const derivHeadline = !derivAvailable
+    ? 'SYNCING PERPS & DERIBIT...'
+    : derivatives.crowdedLeverageFlag
+      ? `CROWDED LEV (${derivatives.oiWeightedFundingAnnPct.toFixed(1)}% ANN)`
+      : derivatives.capitulationFlushFlag
+        ? `CAPITULATION FLUSH (${derivatives.capitulationReason === '7D>30D IV BACKWARDATION' ? 'IV BACKW' : 'OI FLUSH'})`
+        : `FUND ${derivatives.oiWeightedFundingAnnPct >= 0 ? '+' : ''}${derivatives.oiWeightedFundingAnnPct.toFixed(1)}% · RISK ${metrics.risk.score.toFixed(2)}`;
+
+  const derivPillar: RegimePillarStatus = {
+    id: 'DERIVATIVES',
+    targetTab: 'RISK',
+    label: 'DERIVATIVES & RISK',
+    shortLabel: 'DERIVATIVES',
+    weight: 0.2,
+    score: derivScore,
+    stance: getPillarStance(derivScore),
+    headlineTrigger: derivHeadline,
+    detailLine: derivAvailable
+      ? `SKEW25 ${derivatives.deribitSkew25d !== null ? `${derivatives.deribitSkew25d >= 0 ? '+' : ''}${derivatives.deribitSkew25d.toFixed(1)}` : '--'} · IV 7-30 ${derivatives.ivTermSpreadPct !== null ? `${derivatives.ivTermSpreadPct >= 0 ? '+' : ''}${derivatives.ivTermSpreadPct.toFixed(1)}` : '--'}`
+      : '5-Venue Perps · Deribit Skew & IV',
+    isAvailable: derivAvailable,
+    cadence: 'INTRADAY',
+    asOfDateStr: derivatives.asOfDateStr,
+    lastUpdatedMs: derivatives.lastUpdatedMs,
+  };
+
+  // Weighted Composite Regime Score (dynamically re-normalizes over available pillars!)
+  const pillars: [
+    RegimePillarStatus,
+    RegimePillarStatus,
+    RegimePillarStatus,
+    RegimePillarStatus,
+  ] = [macroPillar, crossPillar, onchainPillar, derivPillar];
+
+  let weightedSum = 0;
+  let totalWeight = 0;
+  for (const p of pillars) {
+    if (p.isAvailable) {
+      weightedSum += p.score * p.weight;
+      totalWeight += p.weight;
+    }
+  }
+  const compositeScore = totalWeight > 0 ? clamp(weightedSum / totalWeight, 0, 100) : 50;
+  const stance = getPillarStance(compositeScore);
+  const regimeLabel =
+    compositeScore >= 72
+      ? 'RISK-ON EXPANSION'
+      : compositeScore >= 60
+        ? 'CONSTRUCTIVE ACCUMULATION'
+        : compositeScore > 40
+          ? 'NEUTRAL / TRANSITIONAL'
+          : compositeScore > 28
+            ? 'DEFENSIVE LIQUIDITY STRESS'
+            : 'SYSTEMIC RISK-OFF';
+
+  const alerts: InstitutionalAlertFlag[] = [
+    {
+      id: 'CROWDED_LEVERAGE',
+      shortLabel: 'CROWDED LEV',
+      label: 'CROWDED LEVERAGE',
+      pillar: 'DERIVATIVES',
+      targetTab: 'RISK',
+      active: derivatives.crowdedLeverageFlag,
+      severity: derivatives.crowdedLeverageFlag ? 'BEARISH' : 'NEUTRAL',
+      valueText: `${derivatives.oiWeightedFundingAnnPct >= 0 ? '+' : ''}${derivatives.oiWeightedFundingAnnPct.toFixed(1)}%`,
+    },
+    {
+      id: 'CAPITULATION_FLUSH',
+      shortLabel: 'FLUSH BUY',
+      label: 'CAPITULATION / FLUSH BUY',
+      pillar: 'DERIVATIVES',
+      targetTab: 'RISK',
+      active: derivatives.capitulationFlushFlag,
+      severity: derivatives.capitulationFlushFlag ? 'BULLISH' : 'NEUTRAL',
+      valueText:
+        derivatives.ivTermSpreadPct !== null
+          ? `IV ${derivatives.ivTermSpreadPct >= 0 ? '+' : ''}${derivatives.ivTermSpreadPct.toFixed(1)}`
+          : 'NOMINAL',
+    },
+    {
+      id: 'STH_DIP_BUY',
+      shortLabel: 'STH DIP',
+      label: 'STH-RP DIP BUY TEST',
+      pillar: 'ONCHAIN_FLOWS',
+      targetTab: 'ONCHAIN',
+      active: onchainFlows.sth.dipBuySignal,
+      severity: onchainFlows.sth.dipBuySignal ? 'BULLISH' : 'NEUTRAL',
+      valueText: `${onchainFlows.sth.distancePct >= 0 ? '+' : ''}${onchainFlows.sth.distancePct.toFixed(1)}%`,
+    },
+    {
+      id: 'ETF_ABSORPTION',
+      shortLabel: 'ETF >2X',
+      label: 'ETF 5D ABSORPTION >2X',
+      pillar: 'ONCHAIN_FLOWS',
+      targetTab: 'ONCHAIN',
+      active: onchainFlows.etfFlows.bullishAbsorptionFlag,
+      severity: onchainFlows.etfFlows.bullishAbsorptionFlag ? 'BULLISH' : 'NEUTRAL',
+      valueText: `${onchainFlows.etfFlows.absorptionMultiple.toFixed(1)}X`,
+    },
+    {
+      id: 'SOFR_STRESS',
+      shortLabel: 'SOFR >5BP',
+      label: 'SOFR - IORB FUNDING STRESS',
+      pillar: 'MACRO_PLUMBING',
+      targetTab: 'MACRO',
+      active: macroPlumbing.fundingStress.dangerFlag,
+      severity: macroPlumbing.fundingStress.dangerFlag ? 'BEARISH' : 'NEUTRAL',
+      valueText: `${macroPlumbing.fundingStress.spreadBps >= 0 ? '+' : ''}${macroPlumbing.fundingStress.spreadBps.toFixed(1)}bp`,
+    },
+    {
+      id: 'HY_CONTAGION',
+      shortLabel: 'HY STRESS',
+      label: 'US HY OAS CONTAGION',
+      pillar: 'CROSS_ASSET',
+      targetTab: 'CROSS_ASSET',
+      active: crossAsset.hyOas.contagionFlag,
+      severity: crossAsset.hyOas.contagionFlag ? 'BEARISH' : 'NEUTRAL',
+      valueText: `${Math.round(crossAsset.hyOas.latestBps)}bp`,
+    },
+  ];
+
+  return {
+    score: compositeScore,
+    stance,
+    regimeLabel,
+    pillars,
+    alerts,
+    lastUpdatedMs: now,
+  };
+}

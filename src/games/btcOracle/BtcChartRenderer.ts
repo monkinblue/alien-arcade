@@ -1,17 +1,12 @@
 import {
   drawEllipsizedText,
   font,
-  SEMIOTIC_ICONS,
   THEME,
 } from '../../render/chrome';
 import type { ViewportRect } from '../../types';
 import {
-  clamp01,
-  formatFeeRate,
-  formatPct,
+  formatShortIsoDate,
   formatUsd,
-  formatUsdCompact,
-  getFearGreedColor,
   getRiskColor,
   safeNum,
 } from './BtcDialPrimitives';
@@ -21,13 +16,8 @@ import {
   type BtcChartScale,
   type BtcLowerOscillator,
   type BtcTimeframe,
-  type CycleEpochSeries,
-  type CycleSimState,
   type DailyBtcPoint,
-  type DcaBacktestResult,
-  type FearGreedPoint,
   type HashratePoint,
-  type RecommendedFees,
 } from './types';
 
 // =============================================================================
@@ -89,6 +79,12 @@ function formatDateTick(dateStr: string, spanDays: number): string {
   return `${SHORT_MONTHS[moIdx]} ${dd}`;
 }
 
+function parseIsoDayMs(dateStr: string): number {
+  if (!dateStr || dateStr.length < 10) return NaN;
+  const ms = Date.parse(`${dateStr.slice(0, 10)}T00:00:00Z`);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
 function generateLogTicks(minVal: number, maxVal: number): number[] {
   const safeMin = Math.max(0.01, minVal);
   const safeMax = Math.max(safeMin * 1.1, maxVal);
@@ -106,7 +102,6 @@ function generateLogTicks(minVal: number, maxVal: number): number[] {
     }
   }
   if (ticks.length < 3) {
-    // Tighter range (e.g. 30D log chart) — fall back to clean linear-spaced ticks
     return generateLinearTicks(safeMin, safeMax, 5);
   }
   return ticks;
@@ -122,13 +117,14 @@ function generateLinearTicks(minVal: number, maxVal: number, targetCount = 5): n
   const start = Math.ceil(minVal / step) * step;
   const ticks: number[] = [];
   for (let v = start; v <= maxVal + step * 0.001 && ticks.length < 12; v += step) {
-    ticks.push(v);
+    ticks.push(Math.abs(v) < step * 1e-6 ? 0 : v);
   }
   return ticks;
 }
 
 // =============================================================================
-// 1. MAIN BTC PRICE & OVERLAY CHART (LOG/LIN, RAINBOW, BMSB, PI CYCLE, CROSSHAIR)
+// 1. MAIN BTC PRICE & OVERLAY CHART
+//    (LOG/LIN, RAINBOW, BMSB, 200D/200W, STH REALIZED PRICE, PI CYCLE, CROSSHAIR)
 // =============================================================================
 
 export interface MainPriceChartProps {
@@ -141,6 +137,8 @@ export interface MainPriceChartProps {
   hoverEnabled: boolean;
   timeSec: number;
   padding?: ChartPlotPadding;
+  /** Optional external STH Realized Price latest anchor if overlay is active */
+  sthRealizedPriceLatest?: number | null;
 }
 
 export interface MainPriceChartResult {
@@ -224,8 +222,14 @@ export function drawMainPriceChart(
       rawMin = Math.min(rawMin, c.sma200w);
       rawMax = Math.max(rawMax, c.sma200w);
     }
+    if (props.overlays.sthRealizedPrice) {
+      const sthVal = c.sthRealizedPrice ?? c.sth155d;
+      if (sthVal && sthVal > 0) {
+        rawMin = Math.min(rawMin, sthVal);
+        rawMax = Math.max(rawMax, sthVal);
+      }
+    }
     if (props.overlays.logBands && candles.length >= 180) {
-      // Include outer rainbow envelope on multi-month/multi-year views
       const b0 = c.logBandValues[0];
       const b6 = c.logBandValues[6];
       if (b0 > 0) rawMin = Math.min(rawMin, b0);
@@ -235,6 +239,10 @@ export function drawMainPriceChart(
   if (props.liveSpotPrice > 0) {
     rawMin = Math.min(rawMin, props.liveSpotPrice);
     rawMax = Math.max(rawMax, props.liveSpotPrice);
+  }
+  if (props.overlays.sthRealizedPrice && props.sthRealizedPriceLatest && props.sthRealizedPriceLatest > 0) {
+    rawMin = Math.min(rawMin, props.sthRealizedPriceLatest);
+    rawMax = Math.max(rawMax, props.sthRealizedPriceLatest);
   }
   if (props.overlays.athLine && props.athPrice > 0 && candles.length >= 180) {
     rawMax = Math.max(rawMax, props.athPrice);
@@ -264,7 +272,7 @@ export function drawMainPriceChart(
     return plotRect.y + plotRect.height * (1 - t);
   };
 
-  // Precompute live tip price flag Y so right-axis grid labels within 16px yield cleanly to the live flag!
+  // Precompute live tip price flag Y so right-axis grid labels within 16px yield cleanly!
   const lastPrice = props.liveSpotPrice > 0 ? props.liveSpotPrice : candles[n - 1].close;
   const tipX = xAt(n - 1);
   const tipY = yAt(lastPrice);
@@ -296,7 +304,7 @@ export function drawMainPriceChart(
     }
   }
 
-  // 2. Vertical Time Grid & Bottom X-Axis Labels (deduplicated & spaced so adjacent ticks NEVER repeat!)
+  // 2. Vertical Time Grid & Bottom X-Axis Labels (deduplicated & spaced)
   const spanDays = Math.max(
     1,
     Math.round((candles[n - 1].timestampSec - candles[0].timestampSec) / 86400)
@@ -334,7 +342,6 @@ export function drawMainPriceChart(
   ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
   ctx.clip();
 
-  // Downsample stride for huge ALL series so rendering stays razor-fast 60fps
   const stride = Math.max(1, Math.floor(n / Math.max(260, Math.round(plotRect.width * 0.9))));
   const sampleIndices: number[] = [];
   for (let i = 0; i < n; i += stride) sampleIndices.push(i);
@@ -383,7 +390,6 @@ export function drawMainPriceChart(
     const lastTs = candles[n - 1].timestampSec;
     for (const h of BTC_HALVINGS) {
       if (h.timestampSec < firstTs || h.timestampSec > lastTs) continue;
-      // Binary search nearest candle index
       let lo = 0;
       let hi = n - 1;
       while (lo < hi) {
@@ -401,7 +407,6 @@ export function drawMainPriceChart(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Top beacon pill
       ctx.font = font('micro', 12);
       const pw = Math.ceil(ctx.measureText(h.shortLabel).width) + 10;
       const px = Math.max(plotRect.x + 2, Math.min(plotRect.x + plotRect.width - pw - 2, hx - pw * 0.5));
@@ -440,18 +445,41 @@ export function drawMainPriceChart(
       ctx.closePath();
       ctx.fill();
 
-      // 20W SMA stroke (green-bright) & 21W EMA stroke (amber)
       drawSeriesLine(ctx, candles, validIdx, xAt, yAt, (c) => c.bmsb20wSma, '#6BFF95', 1.4);
       drawSeriesLine(ctx, candles, validIdx, xAt, yAt, (c) => c.bmsb21wEma, THEME.ACCENT_AMBER, 1.4);
     }
   }
 
-  // 6. 200D SMA, 200W SMA Floor, and Pi Cycle Top Overlays
+  // 6. 200D SMA, 200W SMA Floor, STH Realized Price, and Pi Cycle Top Overlays
   if (props.overlays.sma200d) {
     drawSeriesLine(ctx, candles, sampleIndices, xAt, yAt, (c) => c.sma200d, THEME.ACCENT_CYAN, 1.4);
   }
   if (props.overlays.sma200w) {
     drawSeriesLine(ctx, candles, sampleIndices, xAt, yAt, (c) => c.sma200w, THEME.ACCENT_AMBER_HI, 1.9);
+  }
+  if (props.overlays.sthRealizedPrice) {
+    // Glowing institutional STH Realized Price cost-basis line
+    drawSeriesLine(
+      ctx,
+      candles,
+      sampleIndices,
+      xAt,
+      yAt,
+      (c) => c.sthRealizedPrice ?? c.sth155d,
+      'rgba(76, 238, 255, 0.30)',
+      4.2
+    );
+    drawSeriesLine(
+      ctx,
+      candles,
+      sampleIndices,
+      xAt,
+      yAt,
+      (c) => c.sthRealizedPrice ?? c.sth155d,
+      '#7CF5FF',
+      1.8,
+      [6, 3]
+    );
   }
   if (props.overlays.piCycle) {
     drawSeriesLine(ctx, candles, sampleIndices, xAt, yAt, (c) => c.pi111d, '#FF947D', 1.3, [5, 3]);
@@ -582,7 +610,6 @@ export function drawMainPriceChart(
     const ptPrice = hoveredIndex === n - 1 && props.liveSpotPrice > 0 ? props.liveSpotPrice : pt.close;
     const hy = Math.max(plotRect.y, Math.min(plotRect.y + plotRect.height, yAt(ptPrice)));
 
-    // Dashed phosphor crosshairs
     ctx.strokeStyle = 'rgba(158, 247, 184, 0.58)';
     ctx.lineWidth = 1.1;
     ctx.setLineDash([4, 3]);
@@ -594,7 +621,6 @@ export function drawMainPriceChart(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Glowing bullseye dot
     ctx.fillStyle = getRiskColor(pt.riskScore);
     ctx.beginPath();
     ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
@@ -604,37 +630,36 @@ export function drawMainPriceChart(
     ctx.arc(hx, hy, 2.4, 0, Math.PI * 2);
     ctx.fill();
 
-    // Measure tooltip rows in active font (automatically widens cleanly in 1979 CRT typography!)
+    const sthVal = pt.sthRealizedPrice ?? pt.sth155d;
     const rows: Array<[string, string, string]> = [
       ['FAIR VAL', formatUsd(pt.logFairValue, 0), THEME.TEXT_BRIGHT],
+      ['STH COST', sthVal ? formatUsd(sthVal, 0) : '--', THEME.ACCENT_CYAN],
       [
-        'BMSB 20W',
-        pt.bmsb20wSma ? formatUsd(pt.bmsb20wSma, 0) : '--',
+        'MVRV / SOPR',
+        `${pt.mvrv !== null ? pt.mvrv.toFixed(2) : '--'} / ${pt.sthSopr !== null ? pt.sthSopr.toFixed(3) : '--'}`,
         THEME.ACCENT_AMBER_HI,
       ],
-      [
-        'MAYER/PUELL',
-        `${pt.mayerMultiple ? pt.mayerMultiple.toFixed(2) : '--'} / ${pt.puellMultiple ? pt.puellMultiple.toFixed(2) : '--'}`,
-        THEME.ACCENT_CYAN,
-      ],
     ];
+
+    const compactTip = plotRect.height < 130;
+    const activeRows = compactTip ? rows.slice(0, 2) : rows;
 
     ctx.font = font('micro', 12);
     const headerW =
       ctx.measureText(pt.dateStr).width + ctx.measureText(`RISK ${pt.riskScore.toFixed(3)}`).width + 18;
     let maxRowW = headerW;
-    for (const [k, v] of rows) {
+    for (const [k, v] of activeRows) {
       const rw = ctx.measureText(k).width + ctx.measureText(v).width + 18;
       if (rw > maxRowW) maxRowW = rw;
     }
 
-    const tipW = Math.min(plotRect.width - 12, Math.max(212, Math.ceil(maxRowW + 18)));
-    const tipH = 108;
+    const tipW = Math.min(plotRect.width - 12, Math.max(210, Math.ceil(maxRowW + 18)));
+    const tipH = 48 + activeRows.length * 19;
     const preferRight = hx + 16 + tipW <= plotRect.x + plotRect.width - 4;
     const bx = preferRight ? hx + 14 : Math.max(plotRect.x + 4, hx - tipW - 14);
     const by = Math.max(
-      plotRect.y + 6,
-      Math.min(plotRect.y + plotRect.height - tipH - 6, hy - tipH * 0.5)
+      plotRect.y + 4,
+      Math.min(plotRect.y + plotRect.height - tipH - 4, hy - tipH * 0.5)
     );
 
     ctx.fillStyle = 'rgba(3, 12, 7, 0.96)';
@@ -654,20 +679,20 @@ export function drawMainPriceChart(
     ctx.fillText(`RISK ${pt.riskScore.toFixed(3)}`, bx + tipW - 9, by + 13);
 
     ctx.textAlign = 'left';
-    ctx.font = font('display', 16);
+    ctx.font = font('display', 15);
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(formatUsd(ptPrice, ptPrice >= 100 ? 0 : 2), bx + 9, by + 34);
+    ctx.fillText(formatUsd(ptPrice, ptPrice >= 100 ? 0 : 2), bx + 9, by + 33);
 
     ctx.font = font('micro', 12);
-    for (let r = 0; r < rows.length; r++) {
-      const ry = by + 56 + r * 18;
-      const keyW = ctx.measureText(rows[r][0]).width;
+    for (let r = 0; r < activeRows.length; r++) {
+      const ry = by + 54 + r * 18;
+      const keyW = ctx.measureText(activeRows[r][0]).width;
       ctx.textAlign = 'left';
       ctx.fillStyle = THEME.TEXT_MUTED;
-      ctx.fillText(rows[r][0], bx + 9, ry);
+      ctx.fillText(activeRows[r][0], bx + 9, ry);
       ctx.textAlign = 'right';
-      ctx.fillStyle = rows[r][2];
-      drawEllipsizedText(ctx, rows[r][1], bx + tipW - 9, ry, Math.max(40, tipW - 24 - keyW));
+      ctx.fillStyle = activeRows[r][2];
+      drawEllipsizedText(ctx, activeRows[r][1], bx + tipW - 9, ry, Math.max(40, tipW - 24 - keyW));
     }
   }
 
@@ -714,15 +739,19 @@ function drawSeriesLine(
 }
 
 // =============================================================================
-// 2. SYNCHRONIZED LOWER OSCILLATOR CHART (RISK / MAYER / PUELL / FNG / VOL)
+// 2. SYNCHRONIZED LOWER OSCILLATOR CHART
+//    (RISK / SHARPE / MVRV / STH_SOPR / VOL)
 // =============================================================================
 
 export interface LowerOscillatorProps {
   candles: readonly DailyBtcPoint[];
   mode: BtcLowerOscillator;
   hoveredIndex: number | null;
-  fngFallback?: readonly FearGreedPoint[];
   padding?: ChartPlotPadding;
+  /** Optional external date-value fallback if daily candle field is sparse */
+  fallbackSeries?: ReadonlyArray<{ dateStr?: string; date?: string; value: number }>;
+  /** Optional badge label override (e.g. "STH-SOPR ◷7D") */
+  badgePrefix?: string;
 }
 
 export function drawLowerOscillatorChart(
@@ -733,14 +762,14 @@ export function drawLowerOscillatorChart(
   const pad = props.padding ?? {
     left: MAIN_CHART_PADDING.left,
     right: MAIN_CHART_PADDING.right,
-    top: 10,
-    bottom: 10,
+    top: 8,
+    bottom: 8,
   };
   const plotRect: ViewportRect = {
     x: rect.x + pad.left,
     y: rect.y + pad.top,
     width: Math.max(40, rect.width - pad.left - pad.right),
-    height: Math.max(26, rect.height - pad.top - pad.bottom),
+    height: Math.max(24, rect.height - pad.top - pad.bottom),
   };
 
   ctx.save();
@@ -756,9 +785,11 @@ export function drawLowerOscillatorChart(
 
   let minV = 0;
   let maxV = 1;
-  let refLines: Array<{ val: number; label: string; color: string }> = [];
+  let refLines: Array<{ val: number; label: string; color: string; bold?: boolean }> = [];
   let extract: (c: DailyBtcPoint) => number | null;
   let fmtVal: (v: number) => string;
+  let strokeCol: string = THEME.TEXT_PRIMARY;
+  let modeLabel = props.badgePrefix ?? props.mode.replace('_', '-');
 
   if (props.mode === 'RISK') {
     minV = 0;
@@ -769,46 +800,55 @@ export function drawLowerOscillatorChart(
       { val: 0.75, label: '0.75', color: 'rgba(255, 98, 71, 0.45)' },
     ];
     extract = (c) => c.riskScore;
-    fmtVal = (v) => v.toFixed(2);
-  } else if (props.mode === 'MAYER') {
-    minV = 0.4;
-    maxV = 3.0;
+    fmtVal = (v) => v.toFixed(3);
+    strokeCol = THEME.ACCENT_AMBER_HI;
+  } else if (props.mode === 'SHARPE') {
+    minV = -2.2;
+    maxV = 3.2;
     refLines = [
-      { val: 0.8, label: '0.8x', color: 'rgba(76, 238, 255, 0.45)' },
-      { val: 1.0, label: '1.0x', color: 'rgba(68, 255, 119, 0.35)' },
-      { val: 2.4, label: '2.4x', color: 'rgba(255, 98, 71, 0.48)' },
+      { val: -0.5, label: '-0.5', color: 'rgba(255, 98, 71, 0.45)' },
+      { val: 0.0, label: '0.0', color: 'rgba(255, 176, 0, 0.65)', bold: true },
+      { val: 1.5, label: '+1.5', color: 'rgba(68, 255, 119, 0.48)' },
     ];
-    extract = (c) => c.mayerMultiple;
+    extract = (c) => c.sharpe90d;
+    fmtVal = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+    strokeCol = THEME.ACCENT_CYAN;
+    modeLabel = props.badgePrefix ?? '90D SHARPE';
+  } else if (props.mode === 'MVRV') {
+    minV = 0.5;
+    maxV = 3.6;
+    refLines = [
+      { val: 1.0, label: '1.0x', color: 'rgba(76, 238, 255, 0.65)', bold: true },
+      { val: 2.0, label: '2.0x', color: 'rgba(68, 255, 119, 0.35)' },
+      { val: 3.0, label: '3.0x', color: 'rgba(255, 86, 60, 0.65)', bold: true },
+    ];
+    extract = (c) => c.mvrv;
     fmtVal = (v) => `${v.toFixed(2)}x`;
-  } else if (props.mode === 'PUELL') {
-    minV = 0.2;
-    maxV = 4.2;
+    strokeCol = THEME.TEXT_PRIMARY;
+    modeLabel = props.badgePrefix ?? 'MVRV';
+  } else if (props.mode === 'STH_SOPR') {
+    minV = 0.88;
+    maxV = 1.12;
     refLines = [
-      { val: 0.5, label: '0.5', color: 'rgba(76, 238, 255, 0.48)' },
-      { val: 1.0, label: '1.0', color: 'rgba(68, 255, 119, 0.35)' },
-      { val: 3.5, label: '3.5', color: 'rgba(255, 98, 71, 0.48)' },
+      { val: 0.95, label: '0.95', color: 'rgba(76, 238, 255, 0.42)' },
+      { val: 1.0, label: '1.00', color: 'rgba(255, 198, 74, 0.78)', bold: true },
+      { val: 1.06, label: '1.06', color: 'rgba(255, 98, 71, 0.45)' },
     ];
-    extract = (c) => c.puellMultiple;
-    fmtVal = (v) => v.toFixed(2);
-  } else if (props.mode === 'FNG') {
-    minV = 0;
-    maxV = 100;
-    refLines = [
-      { val: 25, label: '25', color: 'rgba(76, 238, 255, 0.45)' },
-      { val: 50, label: '50', color: 'rgba(68, 255, 119, 0.32)' },
-      { val: 75, label: '75', color: 'rgba(255, 98, 71, 0.45)' },
-    ];
-    extract = (c) => c.fngValue;
-    fmtVal = (v) => `${Math.round(v)}`;
+    extract = (c) => c.sthSopr;
+    fmtVal = (v) => v.toFixed(3);
+    strokeCol = THEME.ACCENT_AMBER_HI;
+    modeLabel = props.badgePrefix ?? 'STH-SOPR';
   } else {
     minV = 10;
-    maxV = 120;
+    maxV = 115;
     refLines = [
       { val: 40, label: '40%', color: 'rgba(68, 255, 119, 0.35)' },
-      { val: 80, label: '80%', color: 'rgba(255, 176, 0, 0.48)' },
+      { val: 80, label: '80%', color: 'rgba(255, 176, 0, 0.50)' },
     ];
     extract = (c) => c.vol30d;
     fmtVal = (v) => `${Math.round(v)}%`;
+    strokeCol = '#A6FFCC';
+    modeLabel = props.badgePrefix ?? '30D VOL';
   }
 
   const xAt = (idx: number) => plotRect.x + (idx / Math.max(1, n - 1)) * plotRect.width;
@@ -818,7 +858,7 @@ export function drawLowerOscillatorChart(
     return plotRect.y + plotRect.height * (1 - t);
   };
 
-  // Risk mode subtle background bands
+  // Mode-specific zone shading
   if (props.mode === 'RISK') {
     const bands: Array<[number, number, string]> = [
       [0, 0.2, 'rgba(76, 238, 255, 0.08)'],
@@ -827,44 +867,45 @@ export function drawLowerOscillatorChart(
       [0.75, 1.0, 'rgba(255, 80, 56, 0.09)'],
     ];
     for (const [lo, hi, fill] of bands) {
-      const y1 = yAt(hi);
-      const y2 = yAt(lo);
       ctx.fillStyle = fill;
-      ctx.fillRect(plotRect.x, y1, plotRect.width, y2 - y1);
+      ctx.fillRect(plotRect.x, yAt(hi), plotRect.width, yAt(lo) - yAt(hi));
     }
+  } else if (props.mode === 'MVRV') {
+    ctx.fillStyle = 'rgba(76, 238, 255, 0.09)';
+    ctx.fillRect(plotRect.x, yAt(1.0), plotRect.width, yAt(minV) - yAt(1.0));
+    ctx.fillStyle = 'rgba(255, 68, 56, 0.10)';
+    ctx.fillRect(plotRect.x, yAt(maxV), plotRect.width, yAt(3.0) - yAt(maxV));
+  } else if (props.mode === 'STH_SOPR') {
+    // Highlight STH dip-buy support corridor around 0.985–1.015
+    ctx.fillStyle = 'rgba(68, 255, 119, 0.08)';
+    ctx.fillRect(plotRect.x, yAt(1.015), plotRect.width, yAt(0.985) - yAt(1.015));
   }
 
   // Reference lines & right-axis tick labels
   ctx.font = font('micro', 12);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
+  let lastLabelY = Infinity;
   for (const rl of refLines) {
     const ry = Math.round(yAt(rl.val)) + 0.5;
     ctx.strokeStyle = rl.color;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = rl.bold ? 1.3 : 1;
+    ctx.setLineDash(rl.bold ? [5, 3] : [3, 3]);
     ctx.beginPath();
     ctx.moveTo(plotRect.x, ry);
     ctx.lineTo(plotRect.x + plotRect.width, ry);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.fillStyle = THEME.TEXT_MUTED;
-    ctx.fillText(rl.label, plotRect.x + plotRect.width + 5, ry);
+    if (Math.abs(ry - lastLabelY) >= 14) {
+      lastLabelY = ry;
+      ctx.fillStyle = rl.bold ? THEME.ACCENT_AMBER_HI : THEME.TEXT_MUTED;
+      ctx.fillText(rl.label, plotRect.x + plotRect.width + 5, ry);
+    }
   }
 
   // Plot oscillator curve
   const stride = Math.max(1, Math.floor(n / Math.max(220, Math.round(plotRect.width * 0.9))));
-  const strokeCol =
-    props.mode === 'RISK'
-      ? THEME.ACCENT_AMBER_HI
-      : props.mode === 'MAYER'
-        ? THEME.ACCENT_CYAN
-        : props.mode === 'PUELL'
-          ? THEME.TEXT_PRIMARY
-          : props.mode === 'FNG'
-            ? THEME.ACCENT_AMBER
-            : '#A6FFCC';
 
   ctx.save();
   ctx.beginPath();
@@ -873,7 +914,7 @@ export function drawLowerOscillatorChart(
 
   let hasAnyPoint = false;
   ctx.strokeStyle = strokeCol;
-  ctx.lineWidth = 1.7;
+  ctx.lineWidth = 1.75;
   ctx.beginPath();
   let started = false;
   let lastValidVal: number | null = null;
@@ -901,10 +942,10 @@ export function drawLowerOscillatorChart(
   }
   ctx.stroke();
 
-  // If FNG selected and history slice had no aligned fngValue, render fngFallback directly
-  if (!hasAnyPoint && props.mode === 'FNG' && props.fngFallback && props.fngFallback.length >= 2) {
-    const arr = props.fngFallback;
-    ctx.strokeStyle = THEME.ACCENT_AMBER;
+  // Fallback series plot if daily candles didn't carry the oscillator metric directly
+  if (!hasAnyPoint && props.fallbackSeries && props.fallbackSeries.length >= 2) {
+    const arr = props.fallbackSeries;
+    ctx.strokeStyle = strokeCol;
     ctx.lineWidth = 1.7;
     ctx.beginPath();
     for (let i = 0; i < arr.length; i++) {
@@ -932,7 +973,7 @@ export function drawLowerOscillatorChart(
     const hv = extract(candles[props.hoveredIndex]);
     if (hv !== null && Number.isFinite(hv)) {
       const hy = yAt(hv);
-      ctx.fillStyle = props.mode === 'RISK' ? getRiskColor(hv) : props.mode === 'FNG' ? getFearGreedColor(hv) : strokeCol;
+      ctx.fillStyle = getOscillatorAccent(props.mode, hv, strokeCol);
       ctx.beginPath();
       ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
       ctx.fill();
@@ -948,16 +989,11 @@ export function drawLowerOscillatorChart(
 
   // Current/hovered value badge top-left inside oscillator
   if (lastValidVal !== null) {
-    const badgeCol =
-      props.mode === 'RISK'
-        ? getRiskColor(lastValidVal)
-        : props.mode === 'FNG'
-          ? getFearGreedColor(lastValidVal)
-          : strokeCol;
-    const tag = `${props.mode}: ${fmtVal(lastValidVal)}`;
+    const badgeCol = getOscillatorAccent(props.mode, lastValidVal, strokeCol);
+    const tag = `${modeLabel}: ${fmtVal(lastValidVal)}`;
     ctx.font = font('micro', 12);
     const tw = Math.ceil(ctx.measureText(tag).width) + 10;
-    ctx.fillStyle = 'rgba(3, 12, 7, 0.88)';
+    ctx.fillStyle = 'rgba(3, 12, 7, 0.90)';
     ctx.fillRect(plotRect.x + 4, plotRect.y + 3, tw, 17);
     ctx.fillStyle = badgeCol;
     ctx.textAlign = 'left';
@@ -968,382 +1004,47 @@ export function drawLowerOscillatorChart(
   ctx.restore();
 }
 
-// =============================================================================
-// 3. CYCLE EPOCH ROI COMPARATOR (Halving Day 0 -> Day 1460, Log Multiples)
-// =============================================================================
-
-export interface CycleRoiChartProps {
-  epochs: readonly CycleEpochSeries[];
-  cursor: { x: number; y: number } | null;
-  hoverEnabled: boolean;
-  timeSec: number;
-}
-
-const EPOCH_COLORS: Record<number, string> = {
-  1: '#4CEEFF', // Epoch 1 (2012) Cyan
-  2: '#52B872', // Epoch 2 (2016) Muted Green
-  3: '#FFB000', // Epoch 3 (2020) Amber
-  4: '#E6FFEC', // Epoch 4 (2024 Current) Bright Phosphor
-};
-
-export function drawCycleRoiChart(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  props: CycleRoiChartProps
-): void {
-  ctx.save();
-  ctx.fillStyle = '#020805';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-
-  if (props.epochs.length === 0) {
-    ctx.font = font('data', 12);
-    ctx.fillStyle = THEME.TEXT_MUTED;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('COMPUTING HALVING EPOCHS...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
-    ctx.restore();
-    return;
+function getOscillatorAccent(
+  mode: BtcLowerOscillator,
+  val: number,
+  fallback: string
+): string {
+  if (mode === 'RISK') return getRiskColor(val);
+  if (mode === 'MVRV') {
+    if (val < 1.0) return THEME.ACCENT_CYAN;
+    if (val > 3.0) return THEME.ALERT_RED_TEXT;
+    return THEME.TEXT_PRIMARY;
   }
-
-  // Build adaptive legend items so ALL 4 epochs (including live H4!) ALWAYS render cleanly!
-  ctx.font = font('micro', 12);
-  const availLegW = rect.width - 16;
-  const fullLabels = props.epochs.map((ep) => ({
-    ep,
-    txt: `${ep.shortLabel} (${ep.isCurrent ? ep.currentRoi.toFixed(2) : ep.peakRoi.toFixed(1)}x)`,
-  }));
-  const compactLabels = props.epochs.map((ep) => ({
-    ep,
-    txt: `H${ep.epoch} ${ep.isCurrent ? ep.currentRoi.toFixed(2) : ep.peakRoi >= 10 ? Math.round(ep.peakRoi) : ep.peakRoi.toFixed(1)}x`,
-  }));
-
-  const measureRow = (items: ReadonlyArray<{ txt: string }>): number =>
-    items.reduce((acc, it) => acc + Math.ceil(ctx.measureText(it.txt).width) + 22, 0);
-
-  const chosenItems = measureRow(fullLabels) <= availLegW ? fullLabels : compactLabels;
-  const needsTwoRows = measureRow(chosenItems) > availLegW;
-
-  const pad = { left: 10, right: 54, top: needsTwoRows ? 38 : 24, bottom: 22 };
-  const plotRect: ViewportRect = {
-    x: rect.x + pad.left,
-    y: rect.y + pad.top,
-    width: Math.max(40, rect.width - pad.left - pad.right),
-    height: Math.max(40, rect.height - pad.top - pad.bottom),
-  };
-
-  const maxDay = 1460;
-  let maxRoi = 8;
-  let minRoi = 0.7;
-  for (const ep of props.epochs) {
-    for (const pt of ep.points) {
-      if (pt.roiMultiplier > maxRoi) maxRoi = pt.roiMultiplier;
-      if (pt.roiMultiplier > 0.1 && pt.roiMultiplier < minRoi) minRoi = pt.roiMultiplier;
-    }
+  if (mode === 'STH_SOPR') {
+    if (val >= 0.985 && val <= 1.015) return THEME.TEXT_PRIMARY;
+    if (val < 0.96) return THEME.ACCENT_CYAN;
+    return THEME.ACCENT_AMBER_HI;
   }
-  const logMin = Math.log10(Math.max(0.3, minRoi * 0.85));
-  const logMax = Math.log10(Math.min(180, maxRoi * 1.25));
-
-  const xAt = (day: number) => plotRect.x + (Math.min(maxDay, Math.max(0, day)) / maxDay) * plotRect.width;
-  const yAt = (roi: number) => {
-    const t = (Math.log10(Math.max(0.2, roi)) - logMin) / Math.max(1e-6, logMax - logMin);
-    return plotRect.y + plotRect.height * (1 - t);
-  };
-
-  // Y-axis multiplier ticks
-  const yTicks = [0.5, 1, 2, 5, 10, 20, 50, 100];
-  ctx.font = font('micro', 12);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  let lastY = Infinity;
-  for (const m of yTicks) {
-    const py = yAt(m);
-    if (py < plotRect.y + 4 || py > plotRect.y + plotRect.height - 4) continue;
-    if (Math.abs(py - lastY) < 18) continue;
-    lastY = py;
-
-    ctx.strokeStyle = m === 1 ? 'rgba(255, 176, 0, 0.38)' : 'rgba(28, 92, 49, 0.25)';
-    ctx.lineWidth = m === 1 ? 1.2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(plotRect.x, Math.round(py) + 0.5);
-    ctx.lineTo(plotRect.x + plotRect.width, Math.round(py) + 0.5);
-    ctx.stroke();
-
-    ctx.fillStyle = m === 1 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_MUTED;
-    ctx.fillText(`${m}x`, plotRect.x + plotRect.width + 5, py);
+  if (mode === 'SHARPE') {
+    if (val >= 1.2) return THEME.TEXT_PRIMARY;
+    if (val < 0) return THEME.ALERT_RED_TEXT;
+    return THEME.ACCENT_CYAN;
   }
-
-  // X-axis days since halving ticks
-  const xTicks = [0, 365, 730, 1095, 1460];
-  ctx.textAlign = 'center';
-  for (const d of xTicks) {
-    const px = xAt(d);
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.22)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(Math.round(px) + 0.5, plotRect.y);
-    ctx.lineTo(Math.round(px) + 0.5, plotRect.y + plotRect.height);
-    ctx.stroke();
-    ctx.fillStyle = THEME.TEXT_MUTED;
-    const tx = Math.max(plotRect.x + 18, Math.min(plotRect.x + plotRect.width - 18, px));
-    ctx.fillText(`D+${d}`, tx, plotRect.y + plotRect.height + 12);
-  }
-
-  // Top Legend Pills (1 row if fits, clean 2 rows when ultra-narrow — NEVER drops H3/H4!)
-  let legX = plotRect.x;
-  let legY = rect.y + 11;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.font = font('micro', 12);
-  for (const item of chosenItems) {
-    const ep = item.ep;
-    const col = EPOCH_COLORS[ep.epoch] ?? THEME.TEXT_PRIMARY;
-    const tw = Math.ceil(ctx.measureText(item.txt).width);
-    if (needsTwoRows && legX > plotRect.x && legX + tw + 16 > rect.x + rect.width - 4) {
-      legX = plotRect.x;
-      legY += 16;
-    }
-    ctx.fillStyle = col;
-    ctx.fillRect(legX, legY - 3, 7, 6);
-    ctx.fillStyle = ep.isCurrent ? '#FFFFFF' : col;
-    ctx.fillText(item.txt, legX + 10, legY);
-    legX += tw + 18;
-  }
-
-  // Plot curves clipped to plotRect
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-  ctx.clip();
-
-  const pulse = 0.5 + 0.5 * Math.sin(props.timeSec * 5.2);
-  for (const ep of props.epochs) {
-    if (ep.points.length < 2) continue;
-    const col = EPOCH_COLORS[ep.epoch] ?? THEME.TEXT_PRIMARY;
-    const stride = Math.max(1, Math.floor(ep.points.length / 240));
-
-    if (ep.isCurrent) {
-      ctx.strokeStyle = 'rgba(68, 255, 119, 0.38)';
-      ctx.lineWidth = 4.5;
-      ctx.beginPath();
-      for (let i = 0; i < ep.points.length; i += stride) {
-        const pt = ep.points[i];
-        const px = xAt(pt.daysSinceHalving);
-        const py = yAt(pt.roiMultiplier);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      const last = ep.points[ep.points.length - 1];
-      ctx.lineTo(xAt(last.daysSinceHalving), yAt(last.roiMultiplier));
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = col;
-    ctx.lineWidth = ep.isCurrent ? 2.2 : 1.3;
-    ctx.globalAlpha = ep.isCurrent ? 1 : 0.78;
-    ctx.beginPath();
-    for (let i = 0; i < ep.points.length; i += stride) {
-      const pt = ep.points[i];
-      const px = xAt(pt.daysSinceHalving);
-      const py = yAt(pt.roiMultiplier);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    const last = ep.points[ep.points.length - 1];
-    ctx.lineTo(xAt(last.daysSinceHalving), yAt(last.roiMultiplier));
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-
-    // Pulsing beacon on current Epoch 4 live tip
-    if (ep.isCurrent) {
-      const tx = xAt(last.daysSinceHalving);
-      const ty = yAt(last.roiMultiplier);
-      ctx.fillStyle = `rgba(68, 255, 119, ${(0.25 + pulse * 0.35).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(tx, ty, 5 + pulse * 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(tx, ty, 2.8, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-
-  ctx.strokeStyle = THEME.BORDER_SUBTLE;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(plotRect.x + 0.5, plotRect.y + 0.5, plotRect.width - 1, plotRect.height - 1);
-
-  // Interactive Day Crosshair Tooltip
-  if (
-    props.hoverEnabled &&
-    props.cursor &&
-    props.cursor.x >= plotRect.x &&
-    props.cursor.x <= plotRect.x + plotRect.width &&
-    props.cursor.y >= plotRect.y &&
-    props.cursor.y <= plotRect.y + plotRect.height
-  ) {
-    const day = Math.round(((props.cursor.x - plotRect.x) / plotRect.width) * maxDay);
-    const hx = xAt(day);
-    ctx.strokeStyle = 'rgba(158, 247, 184, 0.55)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 3]);
-    ctx.beginPath();
-    ctx.moveTo(hx, plotRect.y);
-    ctx.lineTo(hx, plotRect.y + plotRect.height);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    const tipW = 148;
-    const tipH = 22 + props.epochs.length * 16;
-    const bx = hx + 12 + tipW <= plotRect.x + plotRect.width ? hx + 10 : Math.max(plotRect.x + 4, hx - tipW - 10);
-    const by = plotRect.y + 6;
-    ctx.fillStyle = 'rgba(3, 12, 7, 0.95)';
-    ctx.fillRect(bx, by, tipW, tipH);
-    ctx.strokeStyle = THEME.ACCENT_AMBER;
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(bx + 0.5, by + 0.5, tipW - 1, tipH - 1);
-
-    ctx.font = font('micro', 12);
-    ctx.fillStyle = THEME.ACCENT_AMBER_HI;
-    ctx.textAlign = 'left';
-    ctx.fillText(`HALVING DAY +${day}`, bx + 7, by + 11);
-
-    props.epochs.forEach((ep, idx) => {
-      const col = EPOCH_COLORS[ep.epoch] ?? THEME.TEXT_PRIMARY;
-      const near = ep.points.find((p) => p.daysSinceHalving >= day);
-      const valStr = near ? `${near.roiMultiplier.toFixed(2)}x` : '--';
-      const ry = by + 27 + idx * 16;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = col;
-      ctx.fillText(ep.shortLabel, bx + 7, ry);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = ep.isCurrent ? '#FFFFFF' : THEME.TEXT_BRIGHT;
-      ctx.fillText(valStr, bx + tipW - 7, ry);
-    });
-  }
-
-  ctx.restore();
+  return fallback;
 }
 
 // =============================================================================
-// 4. RISK-BAND DCA BACKTESTER EQUITY CURVE CHART
-// =============================================================================
-
-export function drawDcaEquityChart(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  result: DcaBacktestResult
-): void {
-  const pad = { left: 6, right: 54, top: 20, bottom: 18 };
-  const plotRect: ViewportRect = {
-    x: rect.x + pad.left,
-    y: rect.y + pad.top,
-    width: Math.max(40, rect.width - pad.left - pad.right),
-    height: Math.max(32, rect.height - pad.top - pad.bottom),
-  };
-
-  ctx.save();
-  ctx.fillStyle = '#020805';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-
-  const curve = result.curve;
-  if (curve.length < 2) {
-    ctx.restore();
-    return;
-  }
-
-  let maxUsd = 100;
-  for (const pt of curve) {
-    maxUsd = Math.max(maxUsd, pt.dynamicUsd, pt.flatDcaUsd, pt.lumpSumUsd);
-  }
-  const yMax = maxUsd * 1.08;
-  const xAt = (i: number) => plotRect.x + (i / (curve.length - 1)) * plotRect.width;
-  const yAt = (v: number) => plotRect.y + plotRect.height * (1 - clamp01(v / Math.max(1, yMax)));
-
-  // Legend top strip
-  ctx.font = font('micro', 12);
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  let lx = plotRect.x + 2;
-  const legItems: Array<[string, string]> = [
-    ['RISK DCA', THEME.TEXT_PRIMARY],
-    ['FLAT DCA', THEME.ACCENT_AMBER],
-    ['LUMP SUM', THEME.ACCENT_CYAN],
-  ];
-  for (const [label, col] of legItems) {
-    const tw = Math.ceil(ctx.measureText(label).width);
-    if (lx + tw + 16 > rect.x + rect.width - 4) break;
-    ctx.fillStyle = col;
-    ctx.fillRect(lx, rect.y + 7, 8, 5);
-    ctx.fillText(label, lx + 11, rect.y + 10);
-    lx += tw + 18;
-  }
-
-  // Horizontal guide lines
-  const ticks = generateLinearTicks(0, yMax, 3);
-  ctx.textAlign = 'left';
-  for (const v of ticks) {
-    const py = yAt(v);
-    if (py < plotRect.y + 4 || py > plotRect.y + plotRect.height - 4) continue;
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.25)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(plotRect.x, py);
-    ctx.lineTo(plotRect.x + plotRect.width, py);
-    ctx.stroke();
-    ctx.fillStyle = THEME.TEXT_MUTED;
-    ctx.fillText(formatUsdCompact(v), plotRect.x + plotRect.width + 4, py);
-  }
-
-  const drawCurve = (getter: (p: typeof curve[number]) => number, col: string, lw: number, dash?: number[]) => {
-    ctx.save();
-    ctx.strokeStyle = col;
-    ctx.lineWidth = lw;
-    if (dash) ctx.setLineDash(dash);
-    ctx.beginPath();
-    for (let i = 0; i < curve.length; i++) {
-      const px = xAt(i);
-      const py = yAt(getter(curve[i]));
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-  };
-
-  drawCurve((p) => p.lumpSumUsd, THEME.ACCENT_CYAN, 1.2, [3, 3]);
-  drawCurve((p) => p.flatDcaUsd, THEME.ACCENT_AMBER, 1.5, [5, 3]);
-  drawCurve((p) => p.dynamicUsd, THEME.TEXT_PRIMARY, 2.2);
-
-  ctx.strokeStyle = THEME.BORDER_SUBTLE;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(plotRect.x + 0.5, plotRect.y + 0.5, plotRect.width - 1, plotRect.height - 1);
-
-  ctx.fillStyle = THEME.TEXT_MUTED;
-  ctx.textAlign = 'left';
-  ctx.fillText(result.startDateStr, plotRect.x + 2, rect.y + rect.height - 7);
-  ctx.textAlign = 'right';
-  ctx.fillText(result.endDateStr, plotRect.x + plotRect.width - 2, rect.y + rect.height - 7);
-
-  ctx.restore();
-}
-
-// =============================================================================
-// 5. HASHRATE & HASH RIBBONS VECTOR TREND CHART
+// 3. HASHRATE & HASH RIBBONS VECTOR TREND CHART (TAB 3A — MEMPOOL.SPACE)
 // =============================================================================
 
 export function drawHashrateChart(
   ctx: CanvasRenderingContext2D,
   rect: ViewportRect,
-  history: readonly HashratePoint[]
+  history: readonly HashratePoint[],
+  cursor: { x: number; y: number } | null = null,
+  hoverEnabled = false
 ): void {
-  const pad = { left: 8, right: 56, top: 14, bottom: 18 };
+  const pad = { left: 8, right: 56, top: 18, bottom: 18 };
   const plotRect: ViewportRect = {
     x: rect.x + pad.left,
     y: rect.y + pad.top,
     width: Math.max(40, rect.width - pad.left - pad.right),
-    height: Math.max(30, rect.height - pad.top - pad.bottom),
+    height: Math.max(28, rect.height - pad.top - pad.bottom),
   };
 
   ctx.save();
@@ -1355,7 +1056,7 @@ export function drawHashrateChart(
     ctx.fillStyle = THEME.TEXT_MUTED;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('SYNCING HASHRATE...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    ctx.fillText('SYNCING HASH RIBBONS...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
     ctx.restore();
     return;
   }
@@ -1386,25 +1087,51 @@ export function drawHashrateChart(
   const yAt = (v: number) =>
     plotRect.y + plotRect.height * (1 - (v - yMin) / Math.max(1e-6, yMax - yMin));
 
+  // Inline compact legend top-left
+  ctx.font = font('micro', 12);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  let lx = plotRect.x;
+  const legEntries: Array<[string, string]> = [
+    ['RAW', THEME.ACCENT_CYAN],
+    ['30D', THEME.TEXT_PRIMARY],
+    ['60D', THEME.ACCENT_AMBER],
+  ];
+  for (const [lbl, col] of legEntries) {
+    const w = Math.ceil(ctx.measureText(lbl).width);
+    if (lx + w + 14 > rect.x + rect.width - 4) break;
+    ctx.fillStyle = col;
+    ctx.fillRect(lx, rect.y + 6, 7, 5);
+    ctx.fillText(lbl, lx + 10, rect.y + 9);
+    lx += w + 16;
+  }
+
   // Grid + right ticks
-  const ticks = generateLinearTicks(yMin, yMax, 4);
+  const ticks = generateLinearTicks(yMin, yMax, 3);
   ctx.font = font('micro', 12);
   ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
+  let lastY = Infinity;
   for (const t of ticks) {
     const py = yAt(t);
     if (py < plotRect.y + 4 || py > plotRect.y + plotRect.height - 4) continue;
+    if (Math.abs(py - lastY) < 18) continue;
+    lastY = py;
     ctx.strokeStyle = 'rgba(28, 92, 49, 0.25)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(plotRect.x, py);
-    ctx.lineTo(plotRect.x + plotRect.width, py);
+    ctx.moveTo(plotRect.x, Math.round(py) + 0.5);
+    ctx.lineTo(plotRect.x + plotRect.width, Math.round(py) + 0.5);
     ctx.stroke();
     ctx.fillStyle = THEME.TEXT_MUTED;
     ctx.fillText(`${Math.round(t)} EH`, plotRect.x + plotRect.width + 4, py);
   }
 
   // Raw daily hashrate fill + trace
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
+  ctx.clip();
+
   const grad = ctx.createLinearGradient(0, plotRect.y, 0, plotRect.y + plotRect.height);
   grad.addColorStop(0, 'rgba(76, 238, 255, 0.20)');
   grad.addColorStop(1, 'rgba(76, 238, 255, 0.01)');
@@ -1418,8 +1145,8 @@ export function drawHashrateChart(
   ctx.closePath();
   ctx.fill();
 
-  ctx.strokeStyle = 'rgba(76, 238, 255, 0.72)';
-  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = 'rgba(76, 238, 255, 0.68)';
+  ctx.lineWidth = 1.25;
   ctx.beginPath();
   for (let i = 0; i < history.length; i++) {
     const px = xAt(i);
@@ -1429,10 +1156,9 @@ export function drawHashrateChart(
   }
   ctx.stroke();
 
-  // 30D SMA (phosphor green) & 60D SMA (amber) Hash Ribbons
   const plotSma = (getter: (p: HashratePoint) => number | null, col: string) => {
     ctx.strokeStyle = col;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.7;
     ctx.beginPath();
     let started = false;
     for (let i = 0; i < history.length; i++) {
@@ -1451,361 +1177,739 @@ export function drawHashrateChart(
   };
   plotSma((p) => p.sma30Eh, THEME.TEXT_PRIMARY);
   plotSma((p) => p.sma60Eh, THEME.ACCENT_AMBER);
+  ctx.restore();
 
   ctx.strokeStyle = THEME.BORDER_SUBTLE;
   ctx.lineWidth = 1;
   ctx.strokeRect(plotRect.x + 0.5, plotRect.y + 0.5, plotRect.width - 1, plotRect.height - 1);
 
+  ctx.font = font('micro', 12);
   ctx.fillStyle = THEME.TEXT_MUTED;
   ctx.textAlign = 'left';
-  ctx.fillText(history[0].dateStr, plotRect.x + 2, rect.y + rect.height - 7);
+  ctx.fillText(formatShortIsoDate(history[0].dateStr), plotRect.x + 2, rect.y + rect.height - 7);
   ctx.textAlign = 'right';
-  ctx.fillText(history[history.length - 1].dateStr, plotRect.x + plotRect.width - 2, rect.y + rect.height - 7);
+  ctx.fillText(
+    formatShortIsoDate(history[history.length - 1].dateStr),
+    plotRect.x + plotRect.width - 2,
+    rect.y + rect.height - 7
+  );
 
-  ctx.restore();
-}
+  // Interactive hover readout
+  if (
+    hoverEnabled &&
+    cursor &&
+    cursor.x >= plotRect.x &&
+    cursor.x <= plotRect.x + plotRect.width &&
+    cursor.y >= plotRect.y &&
+    cursor.y <= plotRect.y + plotRect.height
+  ) {
+    const idx = Math.max(
+      0,
+      Math.min(history.length - 1, Math.round(((cursor.x - plotRect.x) / plotRect.width) * (history.length - 1)))
+    );
+    const pt = history[idx];
+    const hx = xAt(idx);
+    ctx.strokeStyle = 'rgba(158, 247, 184, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hx, plotRect.y);
+    ctx.lineTo(hx, plotRect.y + plotRect.height);
+    ctx.stroke();
+    ctx.setLineDash([]);
 
-// =============================================================================
-// 6. FEE MARKET PRIORITY LADDER HISTOGRAM
-// =============================================================================
-
-export function drawFeeHistogramChart(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  fees: RecommendedFees
-): void {
-  const tiers: Array<{ label: string; value: number; color: string }> = [
-    { label: 'FAST', value: safeNum(fees.fastest, 0.1), color: THEME.ALERT_RED_TEXT },
-    { label: '30M', value: safeNum(fees.halfHour, 0.1), color: THEME.ACCENT_AMBER },
-    { label: '60M', value: safeNum(fees.hour, 0.1), color: THEME.ACCENT_AMBER_HI },
-    { label: 'ECON', value: safeNum(fees.economy, 0.1), color: THEME.TEXT_PRIMARY },
-    { label: 'MIN', value: safeNum(fees.minimum, 0.1), color: THEME.ACCENT_CYAN },
-  ];
-
-  const maxFee = Math.max(2, ...tiers.map((t) => t.value));
-  const padX = 6;
-  const topPad = 18;
-  const botPad = 20;
-  const barAreaH = Math.max(24, rect.height - topPad - botPad);
-  const gap = 8;
-  const barW = Math.max(18, (rect.width - padX * 2 - gap * (tiers.length - 1)) / tiers.length);
-
-  ctx.save();
-  ctx.fillStyle = '#020805';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-
-  tiers.forEach((tier, i) => {
-    const bx = rect.x + padX + i * (barW + gap);
-    const ratio = clamp01(Math.sqrt(Math.max(0.05, tier.value) / maxFee)); // mild sqrt compression so sub-1 fees remain clearly visible
-    const bh = Math.max(7, Math.round(ratio * barAreaH));
-    const by = rect.y + topPad + (barAreaH - bh);
-
-    // Recessed column track
-    ctx.fillStyle = 'rgba(12, 32, 20, 0.36)';
-    ctx.fillRect(bx, rect.y + topPad, barW, barAreaH);
-
-    // Glowing phosphor column fill
-    ctx.fillStyle = tier.color;
-    ctx.globalAlpha = 0.28;
-    ctx.fillRect(bx, by, barW, bh);
-    ctx.globalAlpha = 1;
-
-    ctx.strokeStyle = tier.color;
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(bx + 0.5, by + 0.5, barW - 1, bh - 1);
-
-    // Bright top cap
-    ctx.fillStyle = tier.color;
-    ctx.fillRect(bx, by, barW, 3);
-
-    // Value label above bar (formats fractional sub-10 sat/vB cleanly to 1 decimal!)
-    ctx.font = font('data', 12);
-    ctx.fillStyle = tier.color;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawEllipsizedText(ctx, formatFeeRate(tier.value), bx + barW * 0.5, by - 9, barW + 10);
-
-    // Tier label below bar
+    const tipTxt = `${formatShortIsoDate(pt.dateStr)} · ${Math.round(pt.hashrateEh)} EH (30D ${
+      pt.sma30Eh ? Math.round(pt.sma30Eh) : '--'
+    })`;
     ctx.font = font('micro', 12);
-    ctx.fillStyle = THEME.TEXT_SECONDARY;
-    drawEllipsizedText(ctx, tier.label, bx + barW * 0.5, rect.y + rect.height - 9, barW + 4);
-  });
+    const tw = Math.min(plotRect.width - 8, Math.ceil(ctx.measureText(tipTxt).width) + 12);
+    const bx = Math.max(plotRect.x + 3, Math.min(plotRect.x + plotRect.width - tw - 3, hx - tw * 0.5));
+    const by = plotRect.y + 4;
+    ctx.fillStyle = 'rgba(3, 12, 7, 0.94)';
+    ctx.fillRect(bx, by, tw, 18);
+    ctx.strokeStyle = THEME.ACCENT_CYAN;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, 17);
+    ctx.fillStyle = THEME.TEXT_BRIGHT;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawEllipsizedText(ctx, tipTxt, bx + tw * 0.5, by + 9.5, tw - 8);
+  }
 
   ctx.restore();
 }
 
 // =============================================================================
-// 7. CYCLE PILOT SIMULATOR SCOPE CHART (STATION 5 PLAYABLE FLIGHT SCOPE)
+// 4. MULTI-LINE / DUAL-AXIS INSTITUTIONAL MACRO & CROSS-ASSET OSCILLOSCOPE
+//    (US Net Liquidity, G3 YoY%, TIPS vs USD, HY OAS, USD/JPY vs VIX, BTC/XAU, BTC/NDX)
 // =============================================================================
 
-export function drawCyclePilotScopeChart(
+export interface MacroScopePoint {
+  dateStr?: string;
+  date?: string;
+  value: number;
+}
+
+export interface MacroScopeSeries {
+  id: string;
+  label: string;
+  points: readonly MacroScopePoint[];
+  color: string;
+  /** Default 'right'. Use 'left' for dual-axis overlays (e.g. Broad USD vs TIPS, VIX vs USD/JPY). */
+  axis?: 'right' | 'left';
+  lineWidth?: number;
+  dash?: number[];
+  fillArea?: boolean;
+  formatValue?: (v: number) => string;
+}
+
+export interface MacroScopeRefLine {
+  value: number;
+  label: string;
+  color: string;
+  axis?: 'right' | 'left';
+  dash?: number[];
+  shadeAbove?: string;
+  shadeBelow?: string;
+}
+
+export interface MultiLineMacroScopeProps {
+  series: readonly MacroScopeSeries[];
+  refLines?: readonly MacroScopeRefLine[];
+  cursor: { x: number; y: number } | null;
+  hoverEnabled: boolean;
+  timeSec: number;
+  formatRightAxis?: (v: number) => string;
+  formatLeftAxis?: (v: number) => string;
+  emptyMessage?: string;
+  /** Hide top legend strip if panel header already names the single curve */
+  hideLegend?: boolean;
+}
+
+interface ParsedScopePoint {
+  tsMs: number;
+  dateStr: string;
+  value: number;
+}
+
+function defaultAxisFmt(v: number): string {
+  const abs = Math.abs(v);
+  if (abs >= 1000) return `${(v / 1000).toFixed(1)}K`;
+  if (abs >= 100) return `${Math.round(v)}`;
+  if (abs >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+}
+
+export function drawMultiLineMacroScope(
   ctx: CanvasRenderingContext2D,
   rect: ViewportRect,
-  sim: CycleSimState,
-  timeSec: number
+  props: MultiLineMacroScopeProps
 ): void {
-  const pad = { left: 10, right: 64, top: 14, bottom: 22 };
-  const plotRect: ViewportRect = {
-    x: rect.x + pad.left,
-    y: rect.y + pad.top,
-    width: Math.max(40, rect.width - pad.left - pad.right),
-    height: Math.max(40, rect.height - pad.top - pad.bottom),
-  };
-
   ctx.save();
   ctx.fillStyle = '#020805';
   ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
 
-  const candles = sim.candles;
-  if (candles.length < 2) {
-    ctx.font = font('data', 13);
-    ctx.fillStyle = THEME.ACCENT_AMBER;
+  // Filter valid points and parse timestamps for true chronological alignment across series
+  const parsedSeries: Array<{
+    spec: MacroScopeSeries;
+    axis: 'right' | 'left';
+    pts: ParsedScopePoint[];
+  }> = [];
+
+  let minTs = Infinity;
+  let maxTs = -Infinity;
+  let hasLeftAxis = false;
+
+  for (const s of props.series) {
+    const pts: ParsedScopePoint[] = [];
+    for (const p of s.points) {
+      if (!Number.isFinite(p.value)) continue;
+      const dStr = p.dateStr ?? p.date ?? '';
+      const ts = parseIsoDayMs(dStr);
+      if (!Number.isFinite(ts)) continue;
+      pts.push({ tsMs: ts, dateStr: dStr, value: p.value });
+      if (ts < minTs) minTs = ts;
+      if (ts > maxTs) maxTs = ts;
+    }
+    if (pts.length >= 2) {
+      const ax = s.axis === 'left' ? 'left' : 'right';
+      if (ax === 'left') hasLeftAxis = true;
+      parsedSeries.push({ spec: s, axis: ax, pts });
+    }
+  }
+
+  if (parsedSeries.length === 0 || !Number.isFinite(minTs) || maxTs <= minTs) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = THEME.TEXT_MUTED;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('LOADING HISTORICAL FLIGHT TAPE...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    ctx.fillText(
+      props.emptyMessage ?? 'AWAITING INSTITUTIONAL SERIES...',
+      rect.x + rect.width * 0.5,
+      rect.y + rect.height * 0.5
+    );
     ctx.restore();
     return;
   }
 
-  const endIdx = Math.max(1, Math.min(candles.length - 1, sim.currentIndex));
-  // Show a sliding window of up to 320 candles (or full flown trail if < 320) so action stays crisp!
-  const windowLen = Math.min(candles.length, Math.max(160, endIdx + 24));
-  const startIdx = Math.max(0, endIdx - windowLen + 24);
-  const visibleEnd = Math.min(candles.length - 1, startIdx + windowLen - 1);
-  const spanCount = Math.max(2, visibleEnd - startIdx + 1);
+  // Dynamic margins so dual-axis scopes never clip left/right labels
+  const fmtRight = props.formatRightAxis ?? defaultAxisFmt;
+  const fmtLeft = props.formatLeftAxis ?? defaultAxisFmt;
+  const showLegend = !props.hideLegend && parsedSeries.length > 0;
+  const topPad = showLegend ? 20 : 8;
+  const botPad = 18;
+  const rightPad = rect.width < 320 ? 50 : 56;
+  const leftPad = hasLeftAxis ? (rect.width < 320 ? 46 : 52) : 8;
 
-  let rawMin = Infinity;
-  let rawMax = -Infinity;
-  for (let i = startIdx; i <= endIdx; i++) {
-    const c = candles[i];
-    rawMin = Math.min(rawMin, c.low > 0 ? c.low : c.close);
-    rawMax = Math.max(rawMax, c.high > 0 ? c.high : c.close);
-    if (c.bmsb20wSma && c.bmsb20wSma > 0) {
-      rawMin = Math.min(rawMin, c.bmsb20wSma);
-      rawMax = Math.max(rawMax, c.bmsb20wSma);
+  const plotRect: ViewportRect = {
+    x: rect.x + leftPad,
+    y: rect.y + topPad,
+    width: Math.max(40, rect.width - leftPad - rightPad),
+    height: Math.max(30, rect.height - topPad - botPad),
+  };
+
+  // Compute independent Y ranges for right and left axes
+  const computeAxisBounds = (axis: 'right' | 'left'): { min: number; max: number } => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const ps of parsedSeries) {
+      if (ps.axis !== axis) continue;
+      for (const pt of ps.pts) {
+        if (pt.value < lo) lo = pt.value;
+        if (pt.value > hi) hi = pt.value;
+      }
     }
-  }
-  if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax) || rawMin <= 0) {
-    rawMin = 1000;
-    rawMax = 100000;
-  }
-  const logMin = Math.log10(rawMin * 0.80);
-  const logMax = Math.log10(rawMax * 1.24);
+    if (props.refLines) {
+      for (const rl of props.refLines) {
+        const rAx = rl.axis ?? 'right';
+        if (rAx !== axis) continue;
+        // Pull range gently toward critical reference lines if within reasonable distance
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          const span = Math.max(1e-4, hi - lo);
+          if (rl.value >= lo - span * 0.9 && rl.value <= hi + span * 0.9) {
+            lo = Math.min(lo, rl.value);
+            hi = Math.max(hi, rl.value);
+          }
+        }
+      }
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+      return { min: 0, max: 1 };
+    }
+    if (Math.abs(hi - lo) < 1e-6) {
+      const pad = Math.max(1, Math.abs(hi) * 0.1);
+      return { min: lo - pad, max: hi + pad };
+    }
+    const span = hi - lo;
+    return { min: lo - span * 0.10, max: hi + span * 0.12 };
+  };
 
-  const xAt = (idx: number) =>
-    plotRect.x + ((idx - startIdx) / Math.max(1, spanCount - 1)) * plotRect.width;
-  const yAt = (price: number) => {
-    const t = (Math.log10(Math.max(0.01, price)) - logMin) / Math.max(1e-6, logMax - logMin);
+  const rightBounds = computeAxisBounds('right');
+  const leftBounds = hasLeftAxis ? computeAxisBounds('left') : rightBounds;
+
+  const xAtTs = (tsMs: number): number =>
+    plotRect.x + ((tsMs - minTs) / Math.max(1, maxTs - minTs)) * plotRect.width;
+
+  const yAtAxis = (val: number, axis: 'right' | 'left'): number => {
+    const b = axis === 'left' ? leftBounds : rightBounds;
+    const t = (val - b.min) / Math.max(1e-6, b.max - b.min);
     return plotRect.y + plotRect.height * (1 - t);
   };
 
-  const curCandle = candles[endIdx];
-  const probeY = yAt(curCandle.close);
-  const flagY = Math.max(plotRect.y + 10, Math.min(plotRect.y + plotRect.height - 10, probeY));
+  // Top Legend Strip (auto-fits without overflow)
+  if (showLegend) {
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    let lx = plotRect.x;
+    const maxLegX = rect.x + rect.width - 4;
+    for (const ps of parsedSeries) {
+      const latest = ps.pts[ps.pts.length - 1];
+      const valStr = ps.spec.formatValue
+        ? ps.spec.formatValue(latest.value)
+        : (ps.axis === 'left' ? fmtLeft : fmtRight)(latest.value);
+      const itemTxt = `${ps.spec.label} ${valStr}`;
+      const tw = Math.ceil(ctx.measureText(itemTxt).width);
+      if (lx > plotRect.x && lx + tw + 16 > maxLegX) break;
+      ctx.fillStyle = ps.spec.color;
+      ctx.fillRect(lx, rect.y + 7, 7, 5);
+      ctx.fillStyle = ps.spec.color;
+      drawEllipsizedText(ctx, itemTxt, lx + 10, rect.y + 10, Math.max(36, maxLegX - lx - 10));
+      lx += tw + 18;
+    }
+  }
 
-  // Price grid (skip right-axis text label within 16px of live probe price flag)
-  const ticks = generateLogTicks(rawMin * 0.80, rawMax * 1.24);
+  // Precompute latest right-axis endpoint Y for collision guard
+  const primaryRight = parsedSeries.find((ps) => ps.axis === 'right');
+  const rightTipVal = primaryRight ? primaryRight.pts[primaryRight.pts.length - 1].value : null;
+  const rightTipY =
+    rightTipVal !== null
+      ? Math.max(plotRect.y + 9, Math.min(plotRect.y + plotRect.height - 9, yAtAxis(rightTipVal, 'right')))
+      : -999;
+
+  // Horizontal Grid & Right Y-Axis Ticks
+  const rightTicks = generateLinearTicks(rightBounds.min, rightBounds.max, plotRect.height < 110 ? 3 : 4);
   ctx.font = font('micro', 12);
-  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  let lastY = Infinity;
-  for (const v of ticks) {
-    const py = yAt(v);
-    if (py < plotRect.y + 6 || py > plotRect.y + plotRect.height - 6) continue;
-    if (Math.abs(py - lastY) < 22) continue;
-    lastY = py;
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.25)';
+  let lastRightTickY = Infinity;
+  for (const tv of rightTicks) {
+    const py = yAtAxis(tv, 'right');
+    if (py < plotRect.y + 5 || py > plotRect.y + plotRect.height - 5) continue;
+    if (Math.abs(py - lastRightTickY) < 18) continue;
+    lastRightTickY = py;
+
+    ctx.strokeStyle = 'rgba(28, 92, 49, 0.24)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(plotRect.x, Math.round(py) + 0.5);
     ctx.lineTo(plotRect.x + plotRect.width, Math.round(py) + 0.5);
     ctx.stroke();
-    if (Math.abs(py - flagY) >= 16) {
-      ctx.fillStyle = THEME.TEXT_MUTED;
-      ctx.fillText(formatAxisPrice(v), plotRect.x + plotRect.width + 5, py);
+
+    if (Math.abs(py - rightTipY) >= 21) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = primaryRight && hasLeftAxis ? primaryRight.spec.color : THEME.TEXT_MUTED;
+      drawEllipsizedText(ctx, fmtRight(tv), plotRect.x + plotRect.width + 4, py, rightPad - 5);
     }
   }
 
+  // Optional Left Y-Axis Ticks (colored to match left series)
+  if (hasLeftAxis) {
+    const primaryLeft = parsedSeries.find((ps) => ps.axis === 'left');
+    const leftTicks = generateLinearTicks(leftBounds.min, leftBounds.max, plotRect.height < 110 ? 3 : 4);
+    let lastLeftTickY = Infinity;
+    ctx.textAlign = 'right';
+    for (const tv of leftTicks) {
+      const py = yAtAxis(tv, 'left');
+      if (py < plotRect.y + 6 || py > plotRect.y + plotRect.height - 6) continue;
+      if (Math.abs(py - lastLeftTickY) < 18) continue;
+      lastLeftTickY = py;
+      ctx.fillStyle = primaryLeft ? primaryLeft.spec.color : THEME.TEXT_MUTED;
+      drawEllipsizedText(ctx, fmtLeft(tv), plotRect.x - 4, py, leftPad - 6);
+    }
+  }
+
+  // Vertical Time Grid & X-Axis Labels (non-repeating)
+  const spanDays = Math.max(1, Math.round((maxTs - minTs) / 86_400_000));
+  const tickCount = Math.max(2, Math.min(5, Math.floor(plotRect.width / 82)));
+  ctx.textAlign = 'center';
+  let lastXLabel = '';
+  let lastXLabelPx = -Infinity;
+  for (let i = 0; i <= tickCount; i++) {
+    const frac = i / tickCount;
+    const ts = minTs + frac * (maxTs - minTs);
+    const px = plotRect.x + frac * plotRect.width;
+    const iso = new Date(ts).toISOString().slice(0, 10);
+    const lbl = formatDateTick(iso, spanDays);
+    if (lbl === lastXLabel || px - lastXLabelPx < 56) continue;
+    lastXLabel = lbl;
+    lastXLabelPx = px;
+
+    if (i > 0 && i < tickCount) {
+      ctx.strokeStyle = 'rgba(28, 92, 49, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(px) + 0.5, plotRect.y);
+      ctx.lineTo(Math.round(px) + 0.5, plotRect.y + plotRect.height);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    const tx = Math.max(plotRect.x + 24, Math.min(plotRect.x + plotRect.width - 24, px));
+    ctx.fillText(lbl, tx, plotRect.y + plotRect.height + 10);
+  }
+
+  // Clipped plot geometry (reference bands, area fills, vector curves)
   ctx.save();
   ctx.beginPath();
   ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
   ctx.clip();
 
-  // Subtle Cowen Fair Value + outer floor/ceiling envelope up to currentIndex
-  const drawBand = (bandIdx: number, col: string, dash?: number[]) => {
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    if (dash) ctx.setLineDash(dash);
-    ctx.beginPath();
-    for (let i = startIdx; i <= endIdx; i++) {
-      const px = xAt(i);
-      const py = yAt(candles[i].logBandValues[bandIdx]);
-      if (i === startIdx) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-  };
-  drawBand(1, 'rgba(76, 238, 255, 0.35)', [3, 4]);
-  drawBand(3, 'rgba(68, 255, 119, 0.40)', [5, 4]);
-  drawBand(5, 'rgba(255, 176, 0, 0.42)', [3, 4]);
-
-  // BMSB Ribbon up to endIdx
-  ctx.fillStyle = 'rgba(255, 176, 0, 0.18)';
-  ctx.beginPath();
-  let bmsbStarted = false;
-  const bmsbPts: number[] = [];
-  for (let i = startIdx; i <= endIdx; i++) {
-    const c = candles[i];
-    if (c.bmsb20wSma && c.bmsb21wEma && c.bmsb20wSma > 0 && c.bmsb21wEma > 0) {
-      bmsbPts.push(i);
-      const px = xAt(i);
-      const py = yAt(Math.max(c.bmsb20wSma, c.bmsb21wEma));
-      if (!bmsbStarted) {
-        ctx.moveTo(px, py);
-        bmsbStarted = true;
-      } else {
-        ctx.lineTo(px, py);
+  // Reference danger/datum shading & dashed lines (drawn underneath curves)
+  if (props.refLines) {
+    for (const rl of props.refLines) {
+      const rAx = rl.axis ?? 'right';
+      const ry = yAtAxis(rl.value, rAx);
+      if (rl.shadeAbove && ry > plotRect.y) {
+        ctx.fillStyle = rl.shadeAbove;
+        ctx.fillRect(plotRect.x, plotRect.y, plotRect.width, Math.min(plotRect.height, ry - plotRect.y));
+      }
+      if (rl.shadeBelow && ry < plotRect.y + plotRect.height) {
+        const topY = Math.max(plotRect.y, ry);
+        ctx.fillStyle = rl.shadeBelow;
+        ctx.fillRect(plotRect.x, topY, plotRect.width, plotRect.y + plotRect.height - topY);
+      }
+      if (ry >= plotRect.y + 2 && ry <= plotRect.y + plotRect.height - 2) {
+        ctx.strokeStyle = rl.color;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash(rl.dash ?? [4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(plotRect.x, Math.round(ry) + 0.5);
+        ctx.lineTo(plotRect.x + plotRect.width, Math.round(ry) + 0.5);
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
     }
   }
-  for (let k = bmsbPts.length - 1; k >= 0; k--) {
-    const i = bmsbPts[k];
-    const c = candles[i];
-    ctx.lineTo(xAt(i), yAt(Math.min(c.bmsb20wSma!, c.bmsb21wEma!)));
-  }
-  if (bmsbStarted) {
-    ctx.closePath();
-    ctx.fill();
-  }
 
-  // Price flight trace colored dynamically by risk zone!
-  for (let i = startIdx + 1; i <= endIdx; i++) {
-    const c0 = candles[i - 1];
-    const c1 = candles[i];
-    ctx.strokeStyle = getRiskColor(c1.riskScore);
-    ctx.lineWidth = 2.0;
-    ctx.beginPath();
-    ctx.moveTo(xAt(i - 1), yAt(c0.close));
-    ctx.lineTo(xAt(i), yAt(c1.close));
-    ctx.stroke();
-  }
+  // Draw each series
+  const pulse = 0.5 + 0.5 * Math.sin(props.timeSec * 5.0);
+  for (let sIdx = 0; sIdx < parsedSeries.length; sIdx++) {
+    const ps = parsedSeries[sIdx];
+    const pts = ps.pts;
+    const stride = Math.max(1, Math.floor(pts.length / Math.max(180, Math.round(plotRect.width * 0.9))));
 
-  // Pilot allocation throttle event markers on chart
-  for (const tr of sim.trades) {
-    if (tr.dayIndex < startIdx || tr.dayIndex > endIdx) continue;
-    const tx = xAt(tr.dayIndex);
-    const ty = yAt(tr.price);
-    const up = tr.toAllocPct > tr.fromAllocPct;
-    ctx.fillStyle = up ? THEME.TEXT_PRIMARY : THEME.ACCENT_AMBER;
-    ctx.beginPath();
-    if (up) {
-      ctx.moveTo(tx, ty + 6);
-      ctx.lineTo(tx - 5, ty + 14);
-      ctx.lineTo(tx + 5, ty + 14);
-    } else {
-      ctx.moveTo(tx, ty - 6);
-      ctx.lineTo(tx - 5, ty - 14);
-      ctx.lineTo(tx + 5, ty - 14);
+    if (ps.spec.fillArea) {
+      const grad = ctx.createLinearGradient(0, plotRect.y, 0, plotRect.y + plotRect.height);
+      grad.addColorStop(0, ps.spec.color);
+      grad.addColorStop(1, 'rgba(2, 8, 5, 0)');
+      ctx.save();
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(xAtTs(pts[0].tsMs), plotRect.y + plotRect.height);
+      for (let i = 0; i < pts.length; i += stride) {
+        ctx.lineTo(xAtTs(pts[i].tsMs), yAtAxis(pts[i].value, ps.axis));
+      }
+      const lastPt = pts[pts.length - 1];
+      ctx.lineTo(xAtTs(lastPt.tsMs), yAtAxis(lastPt.value, ps.axis));
+      ctx.lineTo(xAtTs(lastPt.tsMs), plotRect.y + plotRect.height);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
-    ctx.closePath();
-    ctx.fill();
-  }
 
-  // Leading Nostromo Telemetry Probe Ship Icon at live frontier candle!
-  const probeX = xAt(endIdx);
-  const allocFrac = sim.targetAllocPct / 100;
-  const pulse = 0.5 + 0.5 * Math.sin(timeSec * 9.0);
+    // Soft phosphor halo for primary series
+    if (sIdx === 0 && !ps.spec.dash) {
+      ctx.save();
+      ctx.strokeStyle = ps.spec.color;
+      ctx.globalAlpha = 0.26;
+      ctx.lineWidth = (ps.spec.lineWidth ?? 1.8) + 2.6;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += stride) {
+        const px = xAtTs(pts[i].tsMs);
+        const py = yAtAxis(pts[i].value, ps.axis);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      const lastPt = pts[pts.length - 1];
+      ctx.lineTo(xAtTs(lastPt.tsMs), yAtAxis(lastPt.value, ps.axis));
+      ctx.stroke();
+      ctx.restore();
+    }
 
-  // Thruster exhaust cone proportional to BTC exposure (0% = dormant cyan, 100% = full amber/green!)
-  if (allocFrac > 0.01) {
-    const flameLen = 10 + allocFrac * 22 + pulse * 6;
-    ctx.fillStyle = allocFrac >= 0.75 ? 'rgba(255, 176, 0, 0.55)' : 'rgba(68, 255, 119, 0.45)';
+    // Crisp vector beam
+    ctx.save();
+    ctx.strokeStyle = ps.spec.color;
+    ctx.lineWidth = ps.spec.lineWidth ?? (sIdx === 0 ? 1.85 : 1.45);
+    if (ps.spec.dash) ctx.setLineDash(ps.spec.dash);
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(probeX - 7, probeY - 3.5);
-    ctx.lineTo(probeX - 7 - flameLen, probeY);
-    ctx.lineTo(probeX - 7, probeY + 3.5);
-    ctx.closePath();
-    ctx.fill();
+    for (let i = 0; i < pts.length; i += stride) {
+      const px = xAtTs(pts[i].tsMs);
+      const py = yAtAxis(pts[i].value, ps.axis);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    const lastPt = pts[pts.length - 1];
+    ctx.lineTo(xAtTs(lastPt.tsMs), yAtAxis(lastPt.value, ps.axis));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Pulsing endpoint dot on primary series
+    if (sIdx === 0) {
+      const ex = xAtTs(lastPt.tsMs) - 1;
+      const ey = yAtAxis(lastPt.value, ps.axis);
+      ctx.fillStyle = ps.spec.color;
+      ctx.globalAlpha = 0.25 + pulse * 0.28;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 4.5 + pulse * 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(ex, ey, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  // Vertical radar scan frontier line
-  ctx.strokeStyle = 'rgba(76, 238, 255, 0.42)';
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(probeX, plotRect.y);
-  ctx.lineTo(probeX, plotRect.y + plotRect.height);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  // Draw crisp dark-backed reference threshold pills ABOVE series curves so curves NEVER obscure labels!
+  if (props.refLines) {
+    for (const rl of props.refLines) {
+      if (!rl.label) continue;
+      const rAx = rl.axis ?? 'right';
+      const ry = yAtAxis(rl.value, rAx);
+      if (ry < plotRect.y + 2 || ry > plotRect.y + plotRect.height - 2) continue;
+      ctx.font = font('micro', 12);
+      const tw = Math.ceil(ctx.measureText(rl.label).width) + 10;
+      const bx = plotRect.x + 5;
+      const by = Math.max(plotRect.y + 3, Math.min(plotRect.y + plotRect.height - 19, Math.round(ry - 8)));
+      ctx.fillStyle = 'rgba(2, 10, 6, 0.94)';
+      ctx.fillRect(bx, by, tw, 16);
+      ctx.strokeStyle = rl.color;
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, 15);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = rl.color;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rl.label, bx + 5, by + 8.5);
+    }
+  }
 
-  // Wireframe Nostromo Probe Delta Hull
-  ctx.fillStyle = '#06150C';
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(probeX + 11, probeY);
-  ctx.lineTo(probeX - 7, probeY - 6.5);
-  ctx.lineTo(probeX - 4, probeY);
-  ctx.lineTo(probeX - 7, probeY + 6.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  ctx.restore(); // end plot clip
 
-  // Probe exposure readout pill right above ship
-  const shipTag = `${sim.targetAllocPct}% BTC · ${curCandle.dateStr}`;
-  ctx.font = font('micro', 12);
-  const stw = Math.ceil(ctx.measureText(shipTag).width) + 12;
-  const stx = Math.max(plotRect.x + 6, Math.min(plotRect.x + plotRect.width - stw - 6, probeX - stw * 0.5));
-  const sty = Math.max(plotRect.y + 6, probeY - 28);
-  ctx.fillStyle = 'rgba(4, 14, 9, 0.92)';
-  ctx.fillRect(stx, sty, stw, 18);
-  ctx.strokeStyle = getRiskColor(curCandle.riskScore);
-  ctx.lineWidth = 1.2;
-  ctx.strokeRect(stx + 0.5, sty + 0.5, stw - 1, 17);
-  ctx.fillStyle = THEME.TEXT_BRIGHT;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(shipTag, stx + stw * 0.5, sty + 9.5);
-
-  ctx.restore(); // end clip
-
-  // Progress bar along bottom of scope
-  const progress = endIdx / Math.max(1, candles.length - 1);
-  ctx.fillStyle = 'rgba(8, 22, 13, 0.92)';
-  ctx.fillRect(plotRect.x, plotRect.y + plotRect.height + 5, plotRect.width, 10);
-  ctx.fillStyle = THEME.ACCENT_AMBER;
-  ctx.fillRect(plotRect.x + 1, plotRect.y + plotRect.height + 6, Math.round((plotRect.width - 2) * progress), 8);
+  // Plot border
   ctx.strokeStyle = THEME.BORDER_SUBTLE;
   ctx.lineWidth = 1;
   ctx.strokeRect(plotRect.x + 0.5, plotRect.y + 0.5, plotRect.width - 1, plotRect.height - 1);
 
-  // Live price flag on right axis
-  const flagX = plotRect.x + plotRect.width + 1;
-  const flagW = Math.max(54, pad.right - 3);
-  ctx.fillStyle = 'rgba(46, 26, 4, 0.96)';
-  ctx.fillRect(flagX, flagY - 10, flagW, 20);
-  ctx.strokeStyle = THEME.ACCENT_AMBER;
-  ctx.lineWidth = 1.3;
-  ctx.strokeRect(flagX + 0.5, flagY - 9.5, flagW - 1, 19);
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = THEME.ACCENT_AMBER_HI;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  drawEllipsizedText(ctx, formatAxisPrice(curCandle.close), flagX + flagW * 0.5, flagY + 0.5, flagW - 4);
+  // Right-axis live endpoint tag for primary right series
+  if (primaryRight && rightTipVal !== null) {
+    const flagX = plotRect.x + plotRect.width + 1;
+    const flagW = Math.max(46, rightPad - 2);
+    const flagH = 18;
+    ctx.fillStyle = 'rgba(6, 26, 15, 0.95)';
+    ctx.fillRect(flagX, rightTipY - flagH * 0.5, flagW, flagH);
+    ctx.strokeStyle = primaryRight.spec.color;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(flagX + 0.5, rightTipY - flagH * 0.5 + 0.5, flagW - 1, flagH - 1);
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawEllipsizedText(ctx, fmtRight(rightTipVal), flagX + flagW * 0.5, rightTipY + 0.5, flagW - 4);
+  }
 
-  // Top-left live flight HUD overlay (Pilot ROI vs HODL)
-  const hudStr = `${SEMIOTIC_ICONS.DIAMOND} PILOT ${formatPct(sim.pilotRoiPct, 1)}  |  HODL ${formatPct(sim.hodlRoiPct, 1)}  |  ALPHA ${formatPct(sim.alphaVsHodlPct, 1)}`;
-  ctx.font = font('micro', 12);
-  const hw = Math.min(plotRect.width - 16, Math.ceil(ctx.measureText(hudStr).width) + 16);
-  ctx.fillStyle = 'rgba(3, 12, 7, 0.90)';
-  ctx.fillRect(plotRect.x + 6, plotRect.y + 6, hw, 20);
-  ctx.strokeStyle = sim.alphaVsHodlPct >= 0 ? THEME.TEXT_PRIMARY : THEME.ACCENT_AMBER;
-  ctx.lineWidth = 1.1;
-  ctx.strokeRect(plotRect.x + 6.5, plotRect.y + 6.5, hw - 1, 19);
-  ctx.fillStyle = sim.alphaVsHodlPct >= 0 ? THEME.TEXT_BRIGHT : THEME.ACCENT_AMBER_HI;
-  ctx.textAlign = 'left';
-  drawEllipsizedText(ctx, hudStr, plotRect.x + 12, plotRect.y + 16.5, hw - 12);
+  // Magnetic Interactive Crosshair & Auto-Positioned Tooltip
+  if (
+    props.hoverEnabled &&
+    props.cursor &&
+    props.cursor.x >= plotRect.x &&
+    props.cursor.x <= plotRect.x + plotRect.width &&
+    props.cursor.y >= plotRect.y &&
+    props.cursor.y <= plotRect.y + plotRect.height
+  ) {
+    const hoverFrac = (props.cursor.x - plotRect.x) / Math.max(1, plotRect.width);
+    const targetTs = minTs + hoverFrac * (maxTs - minTs);
+    const hx = props.cursor.x;
+
+    ctx.strokeStyle = 'rgba(158, 247, 184, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hx, plotRect.y);
+    ctx.lineTo(hx, plotRect.y + plotRect.height);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const rows: Array<{ label: string; value: string; color: string }> = [];
+    let snappedDate = new Date(targetTs).toISOString().slice(0, 10);
+
+    for (let sIdx = 0; sIdx < parsedSeries.length; sIdx++) {
+      const ps = parsedSeries[sIdx];
+      const nearest = findNearestByTs(ps.pts, targetTs);
+      if (!nearest) continue;
+      if (sIdx === 0) snappedDate = nearest.dateStr;
+
+      const nx = xAtTs(nearest.tsMs);
+      const ny = Math.max(plotRect.y + 2, Math.min(plotRect.y + plotRect.height - 2, yAtAxis(nearest.value, ps.axis)));
+      ctx.fillStyle = ps.spec.color;
+      ctx.beginPath();
+      ctx.arc(nx, ny, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(nx, ny, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      const valStr = ps.spec.formatValue
+        ? ps.spec.formatValue(nearest.value)
+        : (ps.axis === 'left' ? fmtLeft : fmtRight)(nearest.value);
+      rows.push({ label: ps.spec.label, value: valStr, color: ps.spec.color });
+    }
+
+    if (rows.length > 0) {
+      ctx.font = font('micro', 12);
+      let maxRowW = ctx.measureText(snappedDate).width + 16;
+      for (const r of rows) {
+        const w = ctx.measureText(r.label).width + ctx.measureText(r.value).width + 18;
+        if (w > maxRowW) maxRowW = w;
+      }
+      const tipW = Math.min(plotRect.width - 10, Math.max(148, Math.ceil(maxRowW + 16)));
+      const tipH = 24 + rows.length * 17;
+      const preferRight = hx + 12 + tipW <= plotRect.x + plotRect.width - 3;
+      const bx = preferRight ? hx + 10 : Math.max(plotRect.x + 3, hx - tipW - 10);
+      const by = Math.max(
+        plotRect.y + 4,
+        Math.min(plotRect.y + plotRect.height - tipH - 4, props.cursor.y - tipH * 0.5)
+      );
+
+      ctx.fillStyle = 'rgba(3, 12, 7, 0.96)';
+      ctx.fillRect(bx, by, tipW, tipH);
+      ctx.strokeStyle = parsedSeries[0].spec.color;
+      ctx.lineWidth = 1.3;
+      ctx.strokeRect(bx + 0.5, by + 0.5, tipW - 1, tipH - 1);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = THEME.ACCENT_AMBER_HI;
+      ctx.fillText(snappedDate, bx + 8, by + 12);
+
+      for (let i = 0; i < rows.length; i++) {
+        const ry = by + 29 + i * 17;
+        const kw = ctx.measureText(rows[i].label).width;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = THEME.TEXT_MUTED;
+        ctx.fillText(rows[i].label, bx + 8, ry);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = rows[i].color;
+        drawEllipsizedText(ctx, rows[i].value, bx + tipW - 8, ry, Math.max(40, tipW - 22 - kw));
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function findNearestByTs(
+  pts: readonly ParsedScopePoint[],
+  targetTs: number
+): ParsedScopePoint | null {
+  if (pts.length === 0) return null;
+  let lo = 0;
+  let hi = pts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid].tsMs < targetTs) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(pts[lo - 1].tsMs - targetTs) < Math.abs(pts[lo].tsMs - targetTs)) {
+    return pts[lo - 1];
+  }
+  return pts[lo];
+}
+
+// =============================================================================
+// 5. COMPACT VECTOR SPARKLINE PLOT (TAB 2 OI 30D & TAB 3 STABLECOIN 90D)
+// =============================================================================
+
+export interface SparklinePlotOptions {
+  color: string;
+  labelLeft?: string;
+  labelRight?: string;
+  zeroLine?: boolean;
+  fillArea?: boolean;
+}
+
+export function drawSparklinePlot(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  values: readonly number[],
+  options: SparklinePlotOptions
+): void {
+  ctx.save();
+  ctx.fillStyle = 'rgba(2, 10, 6, 0.92)';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  const valid = values.filter((v) => Number.isFinite(v));
+  const topLabelH = options.labelLeft || options.labelRight ? 15 : 4;
+  const plotX = rect.x + 4;
+  const plotY = rect.y + topLabelH;
+  const plotW = Math.max(20, rect.width - 8);
+  const plotH = Math.max(12, rect.height - topLabelH - 4);
+
+  if (options.labelLeft || options.labelRight) {
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    if (options.labelLeft) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = THEME.TEXT_MUTED;
+      drawEllipsizedText(ctx, options.labelLeft, rect.x + 5, rect.y + 8, rect.width * 0.55);
+    }
+    if (options.labelRight) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = options.color;
+      drawEllipsizedText(ctx, options.labelRight, rect.x + rect.width - 5, rect.y + 8, rect.width * 0.45);
+    }
+  }
+
+  if (valid.length < 2) {
+    ctx.restore();
+    return;
+  }
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of valid) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (options.zeroLine) {
+    lo = Math.min(lo, 0);
+    hi = Math.max(hi, 0);
+  }
+  const span = Math.max(1e-6, hi - lo);
+  const yMin = lo - span * 0.08;
+  const yMax = hi + span * 0.10;
+
+  const xAt = (i: number) => plotX + (i / (valid.length - 1)) * plotW;
+  const yAt = (v: number) => plotY + plotH * (1 - (safeNum(v, yMin) - yMin) / Math.max(1e-6, yMax - yMin));
+
+  if (options.zeroLine) {
+    const zy = yAt(0);
+    if (zy >= plotY && zy <= plotY + plotH) {
+      ctx.strokeStyle = 'rgba(255, 176, 0, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(plotX, zy);
+      ctx.lineTo(plotX + plotW, zy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  if (options.fillArea !== false) {
+    const grad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
+    grad.addColorStop(0, options.color);
+    grad.addColorStop(1, 'rgba(2, 10, 6, 0)');
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(xAt(0), plotY + plotH);
+    for (let i = 0; i < valid.length; i++) {
+      ctx.lineTo(xAt(i), yAt(valid[i]));
+    }
+    ctx.lineTo(xAt(valid.length - 1), plotY + plotH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = options.color;
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  for (let i = 0; i < valid.length; i++) {
+    const px = xAt(i);
+    const py = yAt(valid[i]);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Live endpoint dot
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(xAt(valid.length - 1), yAt(valid[valid.length - 1]), 2.2, 0, Math.PI * 2);
+  ctx.fill();
 
   ctx.restore();
 }

@@ -1,0 +1,52 @@
+name: Sync Bitcoin Oracle Snapshots
+
+on:
+  schedule:
+    # Intraday & EOD weekday syncs (12:00, 18:00, 22:00 UTC Mon-Fri)
+    - cron: '0 12,18,22 * * 1-5'
+    # Post Federal Reserve H.4.1 release sync (21:30 UTC Thu)
+    - cron: '30 21 * * 4'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: 'sync-btc-oracle'
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync Bitcoin Oracle 2.0 snapshots
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          GLASSNODE_API_KEY: ${{ secrets.GLASSNODE_API_KEY }}
+          CRYPTOQUANT_API_KEY: ${{ secrets.CRYPTOQUANT_API_KEY }}
+          COINGLASS_API_KEY: ${{ secrets.COINGLASS_API_KEY }}
+        run: npm run sync:btc-oracle
+
+      - name: Commit updated static snapshots if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/btc-macro.json public/data/btc-cross-asset.json public/data/btc-onchain-flows.json
+          if git diff --cached --quiet; then
+            echo "No snapshot changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(data): Refresh Bitcoin Oracle 2.0 institutional snapshots"
+          git push
