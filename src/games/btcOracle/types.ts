@@ -577,6 +577,20 @@ export interface PerpVenueQuote {
   markPrice: number;
 }
 
+export interface DeribitIvTermPoint {
+  tenorDays: number;
+  label: string;
+  ivPct: number;
+}
+
+export interface DeribitVolSmile30d {
+  call10dIv: number | null;
+  call25dIv: number | null;
+  atmIv: number | null;
+  put25dIv: number | null;
+  put10dIv: number | null;
+}
+
 export interface DerivativesSnapshot {
   venues: PerpVenueQuote[];
   oiWeightedFundingAnnPct: number;
@@ -596,6 +610,10 @@ export interface DerivativesSnapshot {
   deribitIv30d: number | null;
   /** IV Term Structure Spread = deribitIv7d - deribitIv30d (> 0 = backwardation panic) */
   ivTermSpreadPct: number | null;
+  /** Constant-maturity ATM IV term structure across live available tenors (typically 7D, 14D, 30D, 60D, 90D) */
+  ivTermCurve: DeribitIvTermPoint[];
+  /** 30D constant-maturity Black-76 volatility smile (10D/25D calls, ATM, 25D/10D puts) */
+  volSmile30d: DeribitVolSmile30d | null;
   /** Deribit DVOL 30D index */
   dvolIndex: number | null;
   optionsParsedCount: number;
@@ -634,6 +652,8 @@ export interface OnChainFlowsSnapshot {
     asOfDate: string;
     asOfDateStr: string;
     history: DateValuePoint[];
+    /** Last ~365 daily MVRV points for Tab 3 zoned 1Y sparkline */
+    history1y: DateValuePoint[];
   };
   sth: {
     /** Official STH Realized Price if available (BGeometrics/Glassnode), else live 155D proxy */
@@ -668,6 +688,8 @@ export interface OnChainFlowsSnapshot {
     asOfDate: string;
     asOfDateStr: string;
     history: DateValuePoint[];
+    /** Last ~90 daily net flow points for Tab 3 mini-histogram */
+    history90d: DateValuePoint[];
   };
   etfFlows: {
     rolling5dNetBtc: number;
@@ -792,6 +814,8 @@ export interface MacroPlumbingSnapshot {
     dangerFlag: boolean;
     sofrSource: 'NYFED_DAILY' | 'FRED_SOFR';
     history: Array<{ dateStr: string; spreadBps: number; sofrPct: number; iorbPct: number }>;
+    /** Last ~45-60 trading days of (SOFR - IORB) * 100 bps for Tab 4 zoned trend scope */
+    history30d: Array<{ date: string; spreadBps: number }>;
     asOfDateStr: string;
   };
   source: string;

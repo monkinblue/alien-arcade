@@ -651,6 +651,7 @@ export function drawCompositeRegimeDial(
   ctx.stroke();
 
   // 40 segmented phosphor blocks (0..40 RED BEARISH, 40..60 AMBER NEUTRAL, 60..100 GREEN BULLISH)
+  // Full track stays dimly backlit by zone (Cowen-dial standard) so the full 0-100 scale is instant!
   const segments = 40;
   const segStep = sweepRad / segments;
   const arcR = outerR - arcW * 0.5 - 2;
@@ -664,14 +665,14 @@ export function drawCompositeRegimeDial(
     ctx.arc(cx, cy, arcR, a0, a1);
     ctx.lineWidth = arcW;
     ctx.strokeStyle = segCol;
-    ctx.globalAlpha = lit ? 0.84 : 0.14;
+    ctx.globalAlpha = lit ? 0.92 : 0.24;
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
 
-  // Inner CAD ring & major vernier ticks (0, 25, 50, 75, 100)
+  // Inner CAD ring & explicit vernier ticks (0, 20, 40, 60, 80, 100)
   const tickR0 = outerR - arcW - 4;
-  ctx.strokeStyle = 'rgba(28, 92, 49, 0.30)';
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.34)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.arc(cx, cy, tickR0 - 1, startRad, endRad);
@@ -680,20 +681,21 @@ export function drawCompositeRegimeDial(
   for (let i = 0; i <= 20; i++) {
     const f = i / 20;
     const a = startRad + f * sweepRad;
-    const major = i % 5 === 0;
-    const len = major ? 7 : 3.5;
-    ctx.strokeStyle = major ? THEME.TEXT_BRIGHT : THEME.TEXT_MUTED;
-    ctx.lineWidth = major ? 1.5 : 1;
+    const major = i % 4 === 0; // 0, 20, 40, 60, 80, 100
+    const isZoneBoundary = i === 8 || i === 12; // 40 & 60 regime gates!
+    const len = isZoneBoundary ? 8.5 : major ? 7 : 3.5;
+    ctx.strokeStyle = isZoneBoundary ? '#FFFFFF' : major ? THEME.TEXT_BRIGHT : THEME.TEXT_MUTED;
+    ctx.lineWidth = isZoneBoundary ? 1.8 : major ? 1.5 : 1;
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(a) * tickR0, cy + Math.sin(a) * tickR0);
     ctx.lineTo(cx + Math.cos(a) * (tickR0 - len), cy + Math.sin(a) * (tickR0 - len));
     ctx.stroke();
 
     const isBottomEnd = i === 0 || i === 20;
-    if (major && outerR >= 68 && (!isBottomEnd || outerR >= 92)) {
-      const lr = tickR0 - 14;
+    if (major && outerR >= 66 && (!isBottomEnd || outerR >= 98)) {
+      const lr = tickR0 - (outerR >= 98 ? 15 : 13);
       ctx.font = font('micro', 12);
-      ctx.fillStyle = THEME.TEXT_SECONDARY;
+      ctx.fillStyle = isZoneBoundary ? THEME.TEXT_BRIGHT : THEME.TEXT_SECONDARY;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(`${Math.round(f * 100)}`, cx + Math.cos(a) * lr, cy + Math.sin(a) * lr);
@@ -799,15 +801,9 @@ export function drawCompositeRegimeDial(
       ctx.fillText(`${Math.round(p.score)}`, bx + bw, ry + 7);
 
       const trackY = ry + 15;
-      const trackH = Math.max(5, Math.min(9, rowH - 18));
-      if (trackH >= 4 && trackY + trackH <= by + bh) {
-        ctx.fillStyle = '#020805';
-        ctx.fillRect(bx, trackY, bw, trackH);
-        ctx.fillStyle = pCol;
-        ctx.fillRect(bx + 1, trackY + 1, Math.round((bw - 2) * clamp01(p.score / 100)), Math.max(2, trackH - 2));
-        ctx.strokeStyle = 'rgba(28, 92, 49, 0.5)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx + 0.5, trackY + 0.5, bw - 1, trackH - 1);
+      const trackH = Math.max(6, Math.min(10, rowH - 18));
+      if (trackH >= 5 && trackY + trackH <= by + bh) {
+        drawRegimeScoreRuler(ctx, bx, trackY, bw, trackH, p.score);
       }
     });
 
@@ -900,28 +896,15 @@ export function drawPillarStatusCard(
   ctx.fillStyle = props.hovered ? '#FFFFFF' : THEME.TEXT_BRIGHT;
   drawEllipsizedText(ctx, `[${props.tabKeyNum}] ${props.title}`, ix, sy + 9, Math.max(50, sx - ix - 6));
 
-  // Row 2: Score Segmented Bar (0..100) + Numeric Score
+  // Row 2: Segmented Backlit Zone Ruler (0..40 Red | 40..60 Amber | 60..100 Green) + Numeric Score
   const barY = sy + stanceH + 7;
-  const barH = 8;
+  const barH = 9;
   const scoreTxt = `${Math.round(props.score)}/100`;
   ctx.font = font('data', 12);
   const scoreW = Math.ceil(ctx.measureText(scoreTxt).width) + 6;
   const trackW = Math.max(40, iw - scoreW);
 
-  ctx.fillStyle = '#020805';
-  ctx.fillRect(ix, barY, trackW, barH);
-  const segs = 20;
-  const litSegs = Math.round(clamp01(props.score / 100) * segs);
-  const segStep = (trackW - 4) / segs;
-  for (let s = 0; s < segs; s++) {
-    ctx.fillStyle = col;
-    ctx.globalAlpha = s < litSegs ? 0.88 : 0.15;
-    ctx.fillRect(ix + 2 + s * segStep, barY + 1.5, Math.max(1.5, segStep - 1.5), barH - 3);
-  }
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = THEME.BORDER_SUBTLE;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(ix + 0.5, barY + 0.5, trackW - 1, barH - 1);
+  drawRegimeScoreRuler(ctx, ix, barY, trackW, barH, props.score);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = col;
@@ -1026,10 +1009,26 @@ export function drawCowenRiskDial(
     ctx.arc(cx, cy, arcR, a0, a1);
     ctx.lineWidth = arcW;
     ctx.strokeStyle = segColor;
-    ctx.globalAlpha = isLit ? 0.72 + (tMid / Math.max(0.08, risk)) * 0.28 : 0.14;
+    ctx.globalAlpha = isLit ? 0.78 + (tMid / Math.max(0.08, risk)) * 0.22 : 0.20;
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+
+  // Subtle outer corner zone cues when generous breathing room exists (never overlaps dial or numerals!)
+  if (rect.width >= 232 && outerR >= 78 && cx - outerR - rect.x >= 26) {
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(76, 238, 255, 0.72)';
+    ctx.fillText('VAL', rect.x + 4, cy + outerR * 0.54);
+    ctx.fillStyle = 'rgba(68, 255, 119, 0.72)';
+    ctx.fillText('ACC', rect.x + 4, cy - outerR * 0.56);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255, 176, 0, 0.72)';
+    ctx.fillText('EXP', rect.x + rect.width - 4, cy - outerR * 0.56);
+    ctx.fillStyle = 'rgba(255, 78, 56, 0.78)';
+    ctx.fillText('TOP', rect.x + rect.width - 4, cy + outerR * 0.54);
+  }
 
   const tickR0 = outerR - arcW - 4;
   for (let i = 0; i <= 20; i++) {
@@ -1132,633 +1131,12 @@ export function drawCowenRiskDial(
 }
 
 // =============================================================================
-// 7. CHUNKY LUNAR-LANDER CENTER-ZERO NEEDLE DIAL (FUNDING, SKEW, PREMIUM)
-// =============================================================================
-
-export interface CenterZeroNeedleDialProps {
-  title: string;
-  value: number; // raw signed value
-  maxAbs: number; // full deflection scale (e.g. 40 for +/-40% funding, 25 for +/-25 skew, 0.20 for +/-0.20% prem)
-  valueText: string;
-  subText: string;
-  leftTag: string;
-  rightTag: string;
-  positiveColor?: string;
-  negativeColor?: string;
-  thresholdValue?: number; // optional rim bug marker (e.g. +25% funding or +0.05% premium)
-  thresholdColor?: string;
-  sparkline?: readonly number[];
-  flagText?: string;
-  flagTone?: 'green' | 'amber' | 'red' | 'cyan';
-}
-
-export function drawCenterZeroNeedleDial(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  props: CenterZeroNeedleDialProps
-): void {
-  const maxAbs = Math.max(1e-4, safeNum(props.maxAbs, 1));
-  const val = safeNum(props.value, 0);
-  const norm = Math.max(-1, Math.min(1, val / maxAbs));
-  const posCol = props.positiveColor ?? THEME.ACCENT_AMBER;
-  const negCol = props.negativeColor ?? THEME.ACCENT_CYAN;
-  const activeCol = Math.abs(val) < maxAbs * 0.04 ? THEME.TEXT_BRIGHT : val > 0 ? posCol : negCol;
-
-  const hasSpark = Boolean(props.sparkline && props.sparkline.length >= 2 && rect.height >= 148);
-  const sparkH = hasSpark ? Math.max(22, Math.min(34, Math.round(rect.height * 0.21))) : 0;
-  const dialZoneH = Math.max(70, rect.height - sparkH - 22);
-  const r = Math.max(24, Math.min(rect.width * 0.34, dialZoneH * 0.43));
-  const cx = rect.x + rect.width * 0.5;
-  const cy = rect.y + 18 + Math.round(dialZoneH * 0.46);
-
-  const startAng = (150 * Math.PI) / 180;
-  const sweep = (240 * Math.PI) / 180;
-  const midAng = startAng + sweep * 0.5; // 270 deg = 12 o'clock (0!)
-  const endAng = startAng + sweep;
-  const needleAng = midAng + norm * (sweep * 0.5);
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(2, 9, 5, 0.94)';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  ctx.strokeStyle = 'rgba(28, 92, 49, 0.58)';
-  ctx.lineWidth = 1.1;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
-
-  // Header
-  ctx.font = font('micro', 12);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = THEME.TEXT_SECONDARY;
-  drawEllipsizedText(ctx, props.title, cx, rect.y + 10, rect.width - 10);
-
-  // Base 240° track (left half negative tint, right half positive tint)
-  ctx.strokeStyle = negCol;
-  ctx.globalAlpha = 0.22;
-  ctx.lineWidth = 4.2;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, startAng, midAng);
-  ctx.stroke();
-
-  ctx.strokeStyle = posCol;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, midAng, endAng);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-
-  // Active sweep from 0 (12 o'clock) to needle
-  if (Math.abs(norm) > 0.015) {
-    ctx.strokeStyle = activeCol;
-    ctx.lineWidth = 5.0;
-    ctx.beginPath();
-    if (needleAng >= midAng) ctx.arc(cx, cy, r, midAng, needleAng);
-    else ctx.arc(cx, cy, r, needleAng, midAng);
-    ctx.stroke();
-  }
-
-  // 8 chunky Lunar-Lander ticks
-  for (let i = 0; i <= 8; i++) {
-    const f = i / 8;
-    const a = startAng + f * sweep;
-    const major = i % 2 === 0;
-    const len = major ? 7 : 4;
-    const lit = Math.abs(f - 0.5) <= Math.abs(norm) * 0.5 + 0.02 && ((f - 0.5) * norm >= -0.01 || i === 4);
-    ctx.strokeStyle = i === 4 ? '#FFFFFF' : lit ? activeCol : 'rgba(120, 180, 140, 0.30)';
-    ctx.lineWidth = major ? 2.0 : 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * (r - 2.5), cy + Math.sin(a) * (r - 2.5));
-    ctx.lineTo(cx + Math.cos(a) * (r - 2.5 - len), cy + Math.sin(a) * (r - 2.5 - len));
-    ctx.stroke();
-  }
-
-  // Optional threshold rim bug (e.g. +25% crowded funding or +0.05% CB premium)
-  if (props.thresholdValue !== undefined && Number.isFinite(props.thresholdValue)) {
-    const tn = Math.max(-1, Math.min(1, props.thresholdValue / maxAbs));
-    const ta = midAng + tn * (sweep * 0.5);
-    ctx.strokeStyle = props.thresholdColor ?? THEME.ALERT_RED_STROKE;
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(ta) * (r - 6), cy + Math.sin(ta) * (r - 6));
-    ctx.lineTo(cx + Math.cos(ta) * (r + 5), cy + Math.sin(ta) * (r + 5));
-    ctx.stroke();
-  }
-
-  // Chunky needle
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 3.0;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(cx - Math.cos(needleAng) * 4, cy - Math.sin(needleAng) * 4);
-  ctx.lineTo(cx + Math.cos(needleAng) * (r - 6), cy + Math.sin(needleAng) * (r - 6));
-  ctx.stroke();
-  ctx.lineCap = 'butt';
-
-  ctx.fillStyle = activeCol;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 3.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Value readout below hub + collision-free polarity tags (inline when wide, upper corners when narrow!)
-  const valY = cy + r * 0.56;
-  const valFontPx = rect.width < 195 ? 13 : 15;
-  ctx.font = font('data', valFontPx);
-  const measuredValW = Math.ceil(ctx.measureText(props.valueText).width);
-
-  ctx.font = font('micro', 12);
-  const leftTagW = Math.ceil(ctx.measureText(props.leftTag).width);
-  const rightTagW = Math.ceil(ctx.measureText(props.rightTag).width);
-  const inlineFits = rect.width >= measuredValW + leftTagW + rightTagW + 28;
-
-  if (inlineFits) {
-    const availSideW = Math.max(44, Math.floor((rect.width - measuredValW - 22) * 0.5));
-    ctx.textAlign = 'left';
-    ctx.fillStyle = negCol;
-    drawEllipsizedText(ctx, props.leftTag, rect.x + 5, valY, availSideW);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = posCol;
-    drawEllipsizedText(ctx, props.rightTag, rect.x + rect.width - 5, valY, availSideW);
-  } else if (rect.width >= 145) {
-    // Upper-left & upper-right corners flanking the top of the arc (100% clear of center value!)
-    const cornerY = rect.y + 24;
-    const cornerAvail = Math.max(40, Math.floor(rect.width * 0.34));
-    ctx.textAlign = 'left';
-    ctx.fillStyle = negCol;
-    drawEllipsizedText(ctx, props.leftTag, rect.x + 5, cornerY, cornerAvail);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = posCol;
-    drawEllipsizedText(ctx, props.rightTag, rect.x + rect.width - 5, cornerY, cornerAvail);
-  }
-
-  ctx.textAlign = 'center';
-  ctx.font = font('data', valFontPx);
-  ctx.fillStyle = activeCol;
-  drawEllipsizedText(ctx, props.valueText, cx, valY, rect.width - 10);
-
-  // Flag pill or subtext
-  const subY = Math.min(rect.y + rect.height - sparkH - 10, valY + 16);
-  if (props.flagText) {
-    const fCol =
-      props.flagTone === 'red'
-        ? THEME.ALERT_RED_TEXT
-        : props.flagTone === 'green'
-          ? THEME.TEXT_PRIMARY
-          : props.flagTone === 'cyan'
-            ? THEME.ACCENT_CYAN
-            : THEME.ACCENT_AMBER_HI;
-    ctx.font = font('micro', 12);
-    ctx.fillStyle = fCol;
-    drawEllipsizedText(ctx, props.flagText, cx, subY, rect.width - 10);
-  } else {
-    ctx.font = font('micro', 12);
-    ctx.fillStyle = THEME.TEXT_SECONDARY;
-    drawEllipsizedText(ctx, props.subText, cx, subY, rect.width - 10);
-  }
-
-  // Optional embedded sparkline
-  if (hasSpark && props.sparkline) {
-    const sx = rect.x + 6;
-    const sw = rect.width - 12;
-    const sy = rect.y + rect.height - sparkH - 4;
-    ctx.fillStyle = '#020704';
-    ctx.fillRect(sx, sy, sw, sparkH);
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.50)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sparkH - 1);
-
-    const arr = props.sparkline;
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const v of arr) {
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
-    }
-    const span = Math.max(1e-4, hi - lo);
-    if (lo < 0 && hi > 0) {
-      const zy = sy + sparkH - 2 - ((0 - lo) / span) * (sparkH - 4);
-      ctx.strokeStyle = 'rgba(180, 220, 190, 0.30)';
-      ctx.setLineDash([2, 2]);
-      ctx.beginPath();
-      ctx.moveTo(sx + 1, zy);
-      ctx.lineTo(sx + sw - 1, zy);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    ctx.strokeStyle = activeCol;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (let i = 0; i < arr.length; i++) {
-      const px = sx + 2 + (i / (arr.length - 1)) * (sw - 4);
-      const py = sy + sparkH - 2 - ((arr[i] - lo) / span) * (sparkH - 4);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
-
-  ctx.restore();
-}
-
-// =============================================================================
-// 8. CHUNKY DUAL-BUG VOLATILITY / IV TERM STRUCTURE DIAL (TAB 2B)
-// =============================================================================
-
-export interface DualBugVolatilityProps {
-  title?: string;
-  primaryPct: number; // e.g. 7D IV or 30D Vol (needle)
-  referencePct: number; // e.g. 30D IV or 90D Vol (cyan rim bug)
-  valueText: string;
-  subText: string;
-  subColor?: string;
-  sparkline?: readonly number[];
-  maxScale?: number;
-}
-
-export function drawDualBugVolatilityDial(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  props: DualBugVolatilityProps
-): void {
-  const maxVol = props.maxScale ?? 120;
-  const v1 = Math.max(0, safeNum(props.primaryPct, 45));
-  const v2 = Math.max(0, safeNum(props.referencePct, 50));
-  const n1 = clamp01(v1 / maxVol);
-  const n2 = clamp01(v2 / maxVol);
-
-  const hasSpark = Boolean(props.sparkline && props.sparkline.length >= 2 && rect.height >= 145);
-  const sparkH = hasSpark ? Math.max(22, Math.min(34, Math.round(rect.height * 0.21))) : 0;
-  const dialZoneH = Math.max(68, rect.height - sparkH - 22);
-  const r = Math.max(23, Math.min(rect.width * 0.34, dialZoneH * 0.43));
-  const cx = rect.x + rect.width * 0.5;
-  const cy = rect.y + 18 + Math.round(dialZoneH * 0.46);
-
-  const startAng = (150 * Math.PI) / 180;
-  const sweep = (240 * Math.PI) / 180;
-  const needleAng = startAng + n1 * sweep;
-  const bugAng = startAng + n2 * sweep;
-
-  const activeCol =
-    v1 > v2 + 1.5
-      ? THEME.TEXT_PRIMARY // backwardation flush signal!
-      : v1 < 40
-        ? THEME.ACCENT_CYAN
-        : v1 < 70
-          ? THEME.ACCENT_AMBER_HI
-          : THEME.ALERT_RED_TEXT;
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(2, 9, 5, 0.94)';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  ctx.strokeStyle = 'rgba(28, 92, 49, 0.58)';
-  ctx.lineWidth = 1.1;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
-
-  ctx.font = font('micro', 12);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = THEME.TEXT_SECONDARY;
-  drawEllipsizedText(ctx, props.title ?? 'IV TERM STRUCTURE', cx, rect.y + 10, rect.width - 8);
-
-  const zones: ReadonlyArray<[number, number, string]> = [
-    [0, 0.35, THEME.ACCENT_CYAN],
-    [0.35, 0.60, THEME.TEXT_PRIMARY],
-    [0.60, 0.80, THEME.ACCENT_AMBER],
-    [0.80, 1, THEME.ALERT_RED_TEXT],
-  ];
-  for (const [z0, z1, col] of zones) {
-    ctx.strokeStyle = col;
-    ctx.globalAlpha = 0.24;
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, startAng + z0 * sweep, startAng + z1 * sweep);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-
-  if (n1 > 0.01) {
-    ctx.strokeStyle = activeCol;
-    ctx.lineWidth = 4.8;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, startAng, needleAng);
-    ctx.stroke();
-  }
-
-  for (let i = 0; i <= 8; i++) {
-    const frac = i / 8;
-    const a = startAng + frac * sweep;
-    const len = i % 2 === 0 ? 6.5 : 3.5;
-    ctx.strokeStyle = frac <= n1 + 0.02 ? THEME.ACCENT_AMBER_HI : 'rgba(255, 176, 0, 0.28)';
-    ctx.lineWidth = i % 2 === 0 ? 1.9 : 1.1;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * (r - 2.5), cy + Math.sin(a) * (r - 2.5));
-    ctx.lineTo(cx + Math.cos(a) * (r - 2.5 - len), cy + Math.sin(a) * (r - 2.5 - len));
-    ctx.stroke();
-  }
-
-  // Cyan 30D IV Rim Bug
-  ctx.strokeStyle = THEME.ACCENT_CYAN;
-  ctx.lineWidth = 2.8;
-  ctx.beginPath();
-  ctx.moveTo(cx + Math.cos(bugAng) * (r - 6), cy + Math.sin(bugAng) * (r - 6));
-  ctx.lineTo(cx + Math.cos(bugAng) * (r + 5), cy + Math.sin(bugAng) * (r + 5));
-  ctx.stroke();
-
-  // Chunky 7D IV Needle
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 3.0;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(cx - Math.cos(needleAng) * 4, cy - Math.sin(needleAng) * 4);
-  ctx.lineTo(cx + Math.cos(needleAng) * (r - 6), cy + Math.sin(needleAng) * (r - 6));
-  ctx.stroke();
-  ctx.lineCap = 'butt';
-
-  ctx.fillStyle = activeCol;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 3.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  const valY = cy + r * 0.56;
-  ctx.font = font('data', rect.width < 170 ? 12 : 14);
-  ctx.fillStyle = activeCol;
-  drawEllipsizedText(ctx, props.valueText, cx, valY, rect.width - 10);
-
-  const subY = Math.min(rect.y + rect.height - sparkH - 10, valY + 15);
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = props.subColor ?? THEME.TEXT_BRIGHT;
-  drawEllipsizedText(ctx, props.subText, cx, subY, rect.width - 10);
-
-  if (hasSpark && props.sparkline) {
-    const sx = rect.x + 6;
-    const sw = rect.width - 12;
-    const sy = rect.y + rect.height - sparkH - 4;
-    ctx.fillStyle = '#020704';
-    ctx.fillRect(sx, sy, sw, sparkH);
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.50)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sparkH - 1);
-
-    const hist = props.sparkline;
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const v of hist) {
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
-    }
-    const span = Math.max(4, hi - lo);
-    ctx.strokeStyle = THEME.ACCENT_CYAN;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (let i = 0; i < hist.length; i++) {
-      const px = sx + 2 + (i / (hist.length - 1)) * (sw - 4);
-      const py = sy + sparkH - 2 - ((hist[i] - lo) / span) * (sparkH - 4);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
-
-  ctx.restore();
-}
-
-// =============================================================================
-// 9. PRECISION AVIONICS MINI ARC GAUGE (OI/MCAP, MVRV, LTH NET CHANGE)
-// =============================================================================
-
-export interface AvionicsArcGaugeProps {
-  label: string;
-  valueText: string;
-  subText?: string;
-  subColor?: string;
-  normalized: number;
-  accentColor: string;
-  zones?: ReadonlyArray<{ from: number; to: number; color: string }>;
-  sparkline?: readonly number[];
-}
-
-export function drawAvionicsArcGauge(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  props: AvionicsArcGaugeProps
-): void {
-  const norm = clamp01(props.normalized);
-  const cx = rect.x + rect.width * 0.5;
-  const hasSpark = Boolean(props.sparkline && props.sparkline.length >= 2 && rect.height >= 145);
-  const sparkH = hasSpark ? Math.max(22, Math.min(34, Math.round(rect.height * 0.21))) : 0;
-  const dialH = rect.height - sparkH;
-  const compact = dialH < 106 || rect.width < 120;
-  const r = Math.max(20, Math.min(rect.width * 0.36, dialH * (compact ? 0.30 : 0.33)));
-  const cy = rect.y + (compact ? r + 20 : r + 24);
-  const arcW = Math.max(4, Math.round(r * 0.19));
-
-  const startRad = (145 * Math.PI) / 180;
-  const sweepRad = (250 * Math.PI) / 180;
-  const endRad = startRad + sweepRad;
-  const valRad = startRad + norm * sweepRad;
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(3, 10, 6, 0.92)';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  ctx.strokeStyle = 'rgba(28, 92, 49, 0.58)';
-  ctx.lineWidth = 1.1;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
-
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = THEME.TEXT_SECONDARY;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  drawEllipsizedText(ctx, props.label, cx, rect.y + 10, rect.width - 8);
-
-  ctx.lineWidth = arcW;
-  ctx.lineCap = 'butt';
-  if (props.zones && props.zones.length > 0) {
-    for (const z of props.zones) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, startRad + clamp01(z.from) * sweepRad, startRad + clamp01(z.to) * sweepRad);
-      ctx.strokeStyle = z.color;
-      ctx.globalAlpha = 0.24;
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-  } else {
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, startRad, endRad);
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.35)';
-    ctx.stroke();
-  }
-
-  if (norm > 0.005) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, startRad, valRad);
-    ctx.strokeStyle = props.accentColor;
-    ctx.lineWidth = arcW;
-    ctx.stroke();
-  }
-
-  const tipX = cx + Math.cos(valRad) * r;
-  const tipY = cy + Math.sin(valRad) * r;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.beginPath();
-  ctx.arc(tipX, tipY, Math.max(2.5, arcW * 0.48), 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.font = font('data', compact ? 13 : 15);
-  ctx.fillStyle = props.accentColor;
-  drawEllipsizedText(ctx, props.valueText, cx, cy + 2, r * 1.9);
-
-  if (props.subText) {
-    ctx.font = font('micro', 12);
-    ctx.fillStyle = props.subColor ?? THEME.TEXT_BRIGHT;
-    drawEllipsizedText(ctx, props.subText, cx, rect.y + dialH - 10, rect.width - 8);
-  }
-
-  if (hasSpark && props.sparkline) {
-    const sx = rect.x + 6;
-    const sw = rect.width - 12;
-    const sy = rect.y + rect.height - sparkH - 4;
-    ctx.fillStyle = '#020704';
-    ctx.fillRect(sx, sy, sw, sparkH);
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.50)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sparkH - 1);
-
-    const arr = props.sparkline;
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const v of arr) {
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
-    }
-    const span = Math.max(1e-4, hi - lo);
-    ctx.strokeStyle = props.accentColor;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (let i = 0; i < arr.length; i++) {
-      const px = sx + 2 + (i / (arr.length - 1)) * (sw - 4);
-      const py = sy + sparkH - 2 - ((arr[i] - lo) / span) * (sparkH - 4);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
-
-  ctx.restore();
-}
-
-// =============================================================================
-// 10. SHARPE ATTITUDE VECTOR POD + BACKLIT REGIME FLAG TILES (TAB 2A)
+// 7. BACKLIT REGIME FLAG TILE PRIMITIVE (USED BY ALPHA ELEVATION LADDER)
 // =============================================================================
 
 export interface RegimeTileSpec {
   label: string;
   state: 'GO' | 'INFO' | 'CAUTION' | 'NOGO' | 'OFF';
-}
-
-export interface SharpeAttitudePodProps {
-  sharpe1y: number;
-  sortino1y: number;
-  tiles: readonly RegimeTileSpec[];
-}
-
-export function drawSharpeAttitudeAndRegimePod(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  props: SharpeAttitudePodProps
-): void {
-  const sharpe = safeNum(props.sharpe1y, 0);
-  const sortino = safeNum(props.sortino1y, 0);
-  const sideBySide = rect.width >= 310;
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(2, 9, 5, 0.94)';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  ctx.strokeStyle = 'rgba(28, 92, 49, 0.55)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
-
-  const gyroW = sideBySide ? Math.round(rect.width * 0.44) : rect.width;
-  const gyroH = sideBySide ? rect.height : Math.max(70, Math.round(rect.height * 0.58));
-  const r = Math.max(18, Math.min(gyroW * 0.32, (gyroH - 36) * 0.44));
-  const cx = rect.x + gyroW * 0.5;
-  const cy = rect.y + 18 + r;
-
-  const isPositive = sharpe >= 0.4;
-  const isNeutral = sharpe >= -0.25 && sharpe < 0.4;
-  const ringCol = isPositive
-    ? THEME.TEXT_PRIMARY
-    : isNeutral
-      ? THEME.ACCENT_AMBER
-      : THEME.ALERT_RED_STROKE;
-  const txtCol = isPositive
-    ? THEME.TEXT_BRIGHT
-    : isNeutral
-      ? THEME.ACCENT_AMBER_HI
-      : THEME.ALERT_RED_TEXT;
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = THEME.ACCENT_CYAN;
-  drawEllipsizedText(ctx, 'ROLLING SHARPE', cx, rect.y + 10, gyroW - 8);
-
-  ctx.strokeStyle = ringCol;
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = THEME.BORDER_SUBTLE;
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(cx - r - 4, cy);
-  ctx.lineTo(cx - r + 4, cy);
-  ctx.moveTo(cx + r - 4, cy);
-  ctx.lineTo(cx + r + 4, cy);
-  ctx.stroke();
-
-  const tiltRad = (Math.max(-2, Math.min(2, sharpe)) * -18 * Math.PI) / 180;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(tiltRad);
-  ctx.strokeStyle = txtCol;
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.moveTo(-r + 5, 0);
-  ctx.lineTo(-5, 0);
-  ctx.lineTo(0, -7);
-  ctx.lineTo(5, 0);
-  ctx.lineTo(r - 5, 0);
-  ctx.stroke();
-  ctx.restore();
-
-  const readY = Math.min(rect.y + gyroH - 10, cy + r + 14);
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = txtCol;
-  drawEllipsizedText(ctx, `SHP ${sharpe.toFixed(2)} · SRT ${sortino.toFixed(2)}`, cx, readY, gyroW - 8);
-
-  // Backlit Regime Flag Tiles (stacked on right when sideBySide, else 2×2 below)
-  const tx0 = sideBySide ? rect.x + gyroW + 4 : rect.x + 5;
-  const ty0 = sideBySide ? rect.y + 8 : rect.y + gyroH + 2;
-  const twArea = sideBySide ? rect.width - gyroW - 10 : rect.width - 10;
-  const thArea = sideBySide ? rect.height - 16 : Math.max(40, rect.height - gyroH - 6);
-  const gap = 5;
-  const tiles = props.tiles.slice(0, 4);
-
-  if (sideBySide) {
-    const rowH = Math.max(20, Math.floor((thArea - gap * (tiles.length - 1)) / Math.max(1, tiles.length)));
-    tiles.forEach((t, idx) => {
-      drawRegimeTile(ctx, { x: tx0, y: ty0 + idx * (rowH + gap), width: twArea, height: rowH }, t);
-    });
-  } else {
-    const colW = Math.floor((twArea - gap) / 2);
-    const rowH = Math.floor((thArea - gap) / 2);
-    tiles.forEach((t, idx) => {
-      const col = idx % 2;
-      const row = Math.floor(idx / 2);
-      const w = col === 1 ? twArea - colW - gap : colW;
-      drawRegimeTile(ctx, { x: tx0 + col * (colW + gap), y: ty0 + row * (rowH + gap), width: w, height: rowH }, t);
-    });
-  }
-
-  ctx.restore();
 }
 
 function drawRegimeTile(
@@ -1891,6 +1269,16 @@ export function drawFlowAbsorptionBars(
   const zeroY = yAt(0);
   const iss1Y = yAt(issuance);
   const iss2Y = yAt(issuance * 2);
+
+  // Cowen-style translucent regime strata: >2x BULL green absorption zone + subtle red outflow wash below 0
+  if (iss2Y > plotY) {
+    ctx.fillStyle = 'rgba(68, 255, 119, 0.10)';
+    ctx.fillRect(plotX, plotY, plotW, Math.max(0, Math.min(plotH, iss2Y - plotY)));
+  }
+  if (zeroY < plotY + plotH) {
+    ctx.fillStyle = 'rgba(255, 68, 56, 0.07)';
+    ctx.fillRect(plotX, Math.max(plotY, zeroY), plotW, Math.max(0, plotY + plotH - Math.max(plotY, zeroY)));
+  }
 
   // Zero datum line
   ctx.strokeStyle = 'rgba(180, 230, 195, 0.45)';
@@ -2146,13 +1534,14 @@ export function drawBidirectionalThrustBars(
   const rows = props.rows;
   if (rows.length === 0) return;
 
-  const maxAbs = Math.max(1e-4, safeNum(props.maxAbs, 10));
-  const compact = rect.width < 270;
+  const maxAbs = Math.max(1e-4, safeNum(props.maxAbs, 5));
+  const compact = rect.width < 250;
   const headerH = 16;
-  const labelW = compact ? 52 : 66;
-  const valW = compact ? 56 : 64;
+  const scaleFootH = 15;
+  const labelW = compact ? 48 : 58;
+  const valW = compact ? 48 : 56;
   const trackX = rect.x + labelW + 4;
-  const trackW = Math.max(56, rect.width - labelW - valW - 8);
+  const trackW = Math.max(60, rect.width - labelW - valW - 8);
   const zeroX = trackX + Math.round(trackW * 0.5);
   const xAt = (v: number) => {
     const c = Math.max(-maxAbs, Math.min(maxAbs, v));
@@ -2160,33 +1549,35 @@ export function drawBidirectionalThrustBars(
   };
 
   const bodyTop = rect.y + headerH + 2;
-  const rowStep = Math.max(18, Math.floor((rect.height - headerH - 4) / rows.length));
+  const availBodyH = Math.max(36, rect.height - headerH - scaleFootH - 4);
+  const rowStep = Math.max(18, Math.floor(availBodyH / rows.length));
 
   ctx.save();
   ctx.font = font('micro', 12);
   ctx.textBaseline = 'middle';
+  const leftHdr = rect.width < 225 ? 'IMPULSE' : props.title;
+  const rightHdr = rect.width < 225 ? 'DRAIN ◂▸ TAIL' : 'DRAIN ◄ 0 ► TAILWIND';
+  const rightHdrW = Math.min(Math.floor(rect.width * 0.56), Math.ceil(ctx.measureText(rightHdr).width) + 4);
+  const leftHdrMaxW = Math.max(36, rect.width - rightHdrW - 8);
   ctx.textAlign = 'left';
   ctx.fillStyle = THEME.TEXT_MUTED;
-  const leftAvail = Math.max(30, zeroX - rect.x - 14);
-  drawEllipsizedText(ctx, props.title, rect.x, rect.y + 8, leftAvail);
-  ctx.textAlign = 'center';
+  drawEllipsizedText(ctx, leftHdr, rect.x, rect.y + 8, leftHdrMaxW);
+  ctx.textAlign = 'right';
   ctx.fillStyle = THEME.TEXT_SECONDARY;
-  ctx.fillText('0', zeroX, rect.y + 8);
-  if (props.gateLabel) {
-    ctx.textAlign = 'right';
-    ctx.fillStyle = THEME.ACCENT_CYAN;
-    drawEllipsizedText(ctx, props.gateLabel, rect.x + rect.width, rect.y + 8, Math.max(40, rect.x + rect.width - zeroX - 14));
-  }
+  drawEllipsizedText(ctx, rightHdr, rect.x + rect.width, rect.y + 8, rightHdrW);
+
+  // Permanent backlit zone boundaries along -maxAbs..+maxAbs (DRAIN < -1.5% red | FLAT amber | TAILWIND > +2% green)
+  const drainGate = -Math.min(maxAbs * 0.6, 1.5);
+  const tailGate = Math.min(maxAbs * 0.6, 2.0);
+  const segCount = Math.max(16, Math.min(28, Math.floor(trackW / 5)));
 
   rows.forEach((r, idx) => {
     const ry = bodyTop + idx * rowStep;
     const showSubLine = Boolean(r.subValue && rowStep >= 34);
     const barH = showSubLine
-      ? Math.max(10, Math.min(14, rowStep - 20))
+      ? Math.max(11, Math.min(15, rowStep - 19))
       : Math.max(11, Math.min(16, rowStep - 5));
-    const barY = showSubLine
-      ? ry + 2
-      : ry + Math.round((rowStep - barH) * 0.5);
+    const barY = showSubLine ? ry + 2 : ry + Math.round((rowStep - barH) * 0.5);
     const midY = barY + barH * 0.5;
 
     ctx.font = font('micro', 12);
@@ -2196,39 +1587,56 @@ export function drawBidirectionalThrustBars(
 
     ctx.fillStyle = '#020805';
     ctx.fillRect(trackX, barY, trackW, barH);
-    ctx.strokeStyle = 'rgba(28, 92, 49, 0.50)';
+
+    const hasVal = r.value !== null && Number.isFinite(r.value);
+    const val = hasVal ? Math.max(-maxAbs, Math.min(maxAbs, r.value!)) : 0;
+    const valCol = !hasVal
+      ? THEME.TEXT_MUTED
+      : val >= tailGate
+        ? THEME.TEXT_PRIMARY
+        : val <= drainGate
+          ? THEME.ALERT_RED_TEXT
+          : val >= 0
+            ? THEME.TEXT_BRIGHT
+            : THEME.ACCENT_AMBER_HI;
+
+    const segStep = (trackW - 4) / segCount;
+    for (let s = 0; s < segCount; s++) {
+      const fMid = (s + 0.5) / segCount;
+      const sVal = -maxAbs + fMid * (maxAbs * 2);
+      const zoneCol =
+        sVal <= drainGate
+          ? THEME.ALERT_RED_TEXT
+          : sVal >= tailGate
+            ? THEME.TEXT_PRIMARY
+            : THEME.ACCENT_AMBER;
+      const isLit =
+        hasVal &&
+        ((val >= 0 && sVal >= 0 && sVal <= val) || (val < 0 && sVal <= 0 && sVal >= val));
+      ctx.fillStyle = zoneCol;
+      ctx.globalAlpha = isLit ? 0.92 : 0.22;
+      ctx.fillRect(trackX + 2 + s * segStep, barY + 2, Math.max(1.5, segStep - 1.5), barH - 4);
+    }
+    ctx.globalAlpha = 1;
+
+    // Gate divider notches & glowing needle at live value
+    ctx.strokeStyle = 'rgba(28, 92, 49, 0.55)';
     ctx.lineWidth = 1;
     ctx.strokeRect(trackX + 0.5, barY + 0.5, trackW - 1, barH - 1);
 
-    const hasVal = r.value !== null && Number.isFinite(r.value);
-    const val = hasVal ? r.value! : 0;
-    const col = !hasVal ? THEME.TEXT_MUTED : val >= 0 ? THEME.TEXT_PRIMARY : THEME.ALERT_RED_TEXT;
-
     if (hasVal) {
-      const tx = xAt(val);
-      const segW = 4;
-      const step = 6;
-      if (val >= 0) {
-        for (let sx = zeroX + 2; sx < tx; sx += step) {
-          const w = Math.min(segW, tx - sx);
-          if (w <= 0.5) break;
-          ctx.fillStyle = col;
-          ctx.fillRect(sx, barY + 2, w, barH - 4);
-        }
-      } else {
-        for (let sx = zeroX - 2 - segW; sx + segW > tx; sx -= step) {
-          const left = Math.max(tx, sx);
-          const w = sx + segW - left;
-          if (w <= 0.5) break;
-          ctx.fillStyle = col;
-          ctx.fillRect(left, barY + 2, w, barH - 4);
-        }
-      }
+      const nx = xAt(val);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(nx, barY - 1);
+      ctx.lineTo(nx, barY + barH + 1);
+      ctx.stroke();
     }
 
     ctx.font = font('data', 12);
     ctx.textAlign = 'right';
-    ctx.fillStyle = col;
+    ctx.fillStyle = valCol;
     const txt = r.valueText ?? (hasVal ? `${val > 0 ? '+' : ''}${val.toFixed(1)}${props.unitSuffix ?? '%'}` : '--');
     drawEllipsizedText(ctx, txt, rect.x + rect.width, midY, valW);
 
@@ -2240,146 +1648,51 @@ export function drawBidirectionalThrustBars(
     }
   });
 
+  // Zero centerline across both rows
   const gridBot = bodyTop + rows.length * rowStep - 2;
   ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 1.3;
+  ctx.lineWidth = 1.25;
   ctx.beginPath();
   ctx.moveTo(zeroX + 0.5, bodyTop - 1);
   ctx.lineTo(zeroX + 0.5, gridBot);
   ctx.stroke();
 
-  if (props.positiveGate !== undefined && Number.isFinite(props.positiveGate)) {
-    const gx = xAt(props.positiveGate);
-    ctx.strokeStyle = 'rgba(76, 238, 255, 0.65)';
-    ctx.lineWidth = 1.1;
-    ctx.setLineDash([3, 2]);
-    ctx.beginPath();
-    ctx.moveTo(gx + 0.5, bodyTop - 1);
-    ctx.lineTo(gx + 0.5, gridBot);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
-  ctx.restore();
-}
-
-// =============================================================================
-// 14. LUNAR-LANDER VERTICAL STRESS ALTIMETER TAPE (SOFR-IORB & HY OAS)
-// =============================================================================
-
-export interface StressAltimeterProps {
-  title: string;
-  value: number; // e.g. +5 bps or 385 bps
-  minVal: number; // e.g. -10 or 200
-  maxVal: number; // e.g. +20 or 700
-  dangerThreshold: number; // e.g. +5 bps or 450 bps
-  dangerLabel: string; // e.g. '+5 BP' or '450'
-  valueText: string;
-  statusText: string;
-  isAlarm: boolean;
-  timeSec: number;
-}
-
-export function drawStressAltimeterTape(
-  ctx: CanvasRenderingContext2D,
-  rect: ViewportRect,
-  props: StressAltimeterProps
-): void {
-  const minV = safeNum(props.minVal, 0);
-  const maxV = Math.max(minV + 1, safeNum(props.maxVal, 100));
-  const val = Math.max(minV, Math.min(maxV, safeNum(props.value, minV)));
-  const norm = clamp01((val - minV) / (maxV - minV));
-  const thrNorm = clamp01((props.dangerThreshold - minV) / (maxV - minV));
-
-  const cx = rect.x + rect.width * 0.5;
-  const ladderTop = rect.y + 22;
-  const ladderBot = rect.y + rect.height - 38;
-  const ladderH = Math.max(40, ladderBot - ladderTop);
-  const colHalfW = 6;
-  const pulse = 0.5 + 0.5 * Math.sin(props.timeSec * 8.0);
-  const activeCol = props.isAlarm ? THEME.ALERT_RED_TEXT : norm > thrNorm * 0.78 ? THEME.ACCENT_AMBER : THEME.TEXT_PRIMARY;
-
-  ctx.save();
-  ctx.fillStyle = props.isAlarm ? `rgba(52, 10, 8, ${(0.82 + pulse * 0.14).toFixed(3)})` : 'rgba(2, 9, 5, 0.94)';
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  ctx.strokeStyle = props.isAlarm ? THEME.ALERT_RED_STROKE : 'rgba(28, 92, 49, 0.58)';
-  ctx.lineWidth = props.isAlarm ? 1.6 : 1.1;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
-
-  ctx.textAlign = 'center';
+  // Explicit calibrated bottom scale ticks (-5%, -1.5%, 0%, +2%, +5%) with strict anti-collision spacing around 0%
+  const tickSpecs = [
+    { val: -maxAbs, lbl: `-${Math.round(maxAbs)}%` },
+    { val: drainGate, lbl: `${drainGate.toFixed(1)}%` },
+    { val: 0, lbl: '0%' },
+    { val: tailGate, lbl: `+${Math.round(tailGate)}%` },
+    { val: maxAbs, lbl: `+${Math.round(maxAbs)}%` },
+  ];
+  const tickY = rect.y + rect.height - 6;
+  ctx.font = font('micro', 12);
   ctx.textBaseline = 'middle';
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = props.isAlarm ? '#FFE4DE' : THEME.ACCENT_AMBER_HI;
-  drawEllipsizedText(ctx, props.title, cx, rect.y + 11, rect.width - 8);
+  let lastTickRight = -Infinity;
+  const zeroHalfW = Math.ceil(ctx.measureText('0%').width * 0.5) + 8;
+  const rightEdgeW = Math.ceil(ctx.measureText(`+${Math.round(maxAbs)}%`).width) + 6;
+  for (const tk of tickSpecs) {
+    const px = xAt(tk.val);
+    const isZero = tk.val === 0;
+    const isLeftEdge = tk.val === -maxAbs;
+    const isRightEdge = tk.val === maxAbs;
+    const tw = Math.ceil(ctx.measureText(tk.lbl).width);
+    const align: CanvasTextAlign = isLeftEdge ? 'left' : isRightEdge ? 'right' : 'center';
+    const leftEdge = isLeftEdge ? px : isRightEdge ? px - tw : px - tw * 0.5;
+    const rightEdge = isLeftEdge ? px + tw : isRightEdge ? px : px + tw * 0.5;
 
-  // Recessed vertical shaft (fills UPWARD toward danger ceiling!)
-  ctx.fillStyle = '#020704';
-  ctx.fillRect(cx - colHalfW, ladderTop, colHalfW * 2, ladderH);
-  ctx.strokeStyle = THEME.BORDER_SUBTLE;
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(cx - colHalfW, ladderTop, colHalfW * 2, ladderH);
+    if (!isLeftEdge && !isRightEdge && !isZero) {
+      if (leftEdge < lastTickRight + 6) continue;
+      if (rightEdge > zeroX - zeroHalfW && leftEdge < zeroX + zeroHalfW) continue;
+      if (rightEdge > xAt(maxAbs) - rightEdgeW) continue;
+    }
+    if (isZero && leftEdge < lastTickRight + 4) continue;
 
-  // Danger zone top red wash
-  const thrY = ladderBot - thrNorm * ladderH;
-  ctx.fillStyle = 'rgba(255, 51, 24, 0.24)';
-  ctx.fillRect(cx - colHalfW + 1, ladderTop + 1, colHalfW * 2 - 2, Math.max(0, thrY - ladderTop));
-
-  const fillH = ladderH * norm;
-  if (fillH > 1) {
-    ctx.fillStyle = activeCol;
-    ctx.fillRect(cx - colHalfW + 1.5, ladderBot - fillH, colHalfW * 2 - 3, fillH);
+    lastTickRight = rightEdge;
+    ctx.textAlign = align;
+    ctx.fillStyle = isZero ? '#FFFFFF' : THEME.TEXT_MUTED;
+    ctx.fillText(tk.lbl, px, tickY);
   }
-
-  // Symmetric stepped Lunar-Lander vernier rungs
-  const rungs = 8;
-  for (let i = 0; i <= rungs; i++) {
-    const f = i / rungs;
-    const ry = ladderBot - f * ladderH;
-    const isMajor = i % 2 === 0;
-    const span = isMajor ? 13 : 7;
-    const lit = f <= norm + 0.02;
-    ctx.strokeStyle = lit ? activeCol : 'rgba(82, 184, 114, 0.34)';
-    ctx.lineWidth = isMajor ? 1.9 : 1.1;
-    ctx.beginPath();
-    ctx.moveTo(cx - colHalfW - span, ry);
-    ctx.lineTo(cx - colHalfW - 1, ry);
-    ctx.moveTo(cx + colHalfW + 1, ry);
-    ctx.lineTo(cx + colHalfW + span, ry);
-    ctx.stroke();
-  }
-
-  // Danger tripwire marker line + right tag
-  ctx.strokeStyle = THEME.ALERT_RED_STROKE;
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(cx - colHalfW - 15, thrY);
-  ctx.lineTo(cx + colHalfW + 15, thrY);
-  ctx.stroke();
-  if (rect.width >= 106) {
-    ctx.font = font('micro', 12);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = THEME.ALERT_RED_TEXT;
-    drawEllipsizedText(ctx, props.dangerLabel, cx + colHalfW + 17, thrY, Math.max(24, rect.x + rect.width - (cx + colHalfW + 19)));
-  }
-
-  // Bright horizontal live datum pointer
-  const bugY = ladderBot - fillH;
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(cx - 16, bugY);
-  ctx.lineTo(cx + 16, bugY);
-  ctx.stroke();
-
-  // Bottom readout + alarm pill
-  ctx.textAlign = 'center';
-  ctx.font = font('data', 13);
-  ctx.fillStyle = activeCol;
-  drawEllipsizedText(ctx, props.valueText, cx, rect.y + rect.height - 25, rect.width - 8);
-
-  ctx.font = font('micro', 12);
-  ctx.fillStyle = props.isAlarm ? '#FFE4DE' : THEME.TEXT_SECONDARY;
-  drawEllipsizedText(ctx, props.statusText, cx, rect.y + rect.height - 10, rect.width - 8);
 
   ctx.restore();
 }
@@ -2413,11 +1726,11 @@ export function drawCorrelationMatrixHeatmap(
 
   const leftColW = 36;
   const topHdrH = 18;
-  const footH = 18;
+  const footH = rect.height >= 176 ? 34 : 20;
   const gridX = rect.x + leftColW + 2;
   const gridY = rect.y + topHdrH + 2;
   const gridW = Math.max(80, rect.width - leftColW - 8);
-  const gridH = Math.max(60, rect.height - topHdrH - footH - 6);
+  const gridH = Math.max(58, rect.height - topHdrH - footH - 6);
   const gap = 3;
   const cellW = (gridW - gap * (n - 1)) / n;
   const cellH = (gridH - gap * (n - 1)) / n;
@@ -2515,15 +1828,970 @@ export function drawCorrelationMatrixHeatmap(
     }
   }
 
-  // Footer regime summary
+  // Footer: Visual Correlation Scale Legend (-1.0 INVERSE ▒▒   0.0 INDEP   ██ +1.0 LOCKSTEP) + Regime Tag
+  const showTwoRowFoot = footH >= 32;
+  if (showTwoRowFoot) {
+    const legY = rect.y + rect.height - 25;
+    const swH = 9;
+    const swW = 12;
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+
+    // Left: -1.0 INVERSE hatched cyan swatch
+    ctx.fillStyle = 'rgba(76, 238, 255, 0.48)';
+    ctx.fillRect(rect.x + 6, legY - swH * 0.5, swW, swH);
+    ctx.strokeStyle = THEME.ACCENT_CYAN;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(rect.x + 6.5, legY - swH * 0.5 + 0.5, swW - 1, swH - 1);
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 8, legY + swH * 0.5 - 1);
+    ctx.lineTo(rect.x + 15, legY - swH * 0.5 + 1);
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = THEME.ACCENT_CYAN;
+    drawEllipsizedText(ctx, '-1.0 INV', rect.x + 22, legY, rect.width * 0.30);
+
+    // Center: 0.0 INDEP
+    ctx.textAlign = 'center';
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.fillText('0.0 INDEP', rect.x + rect.width * 0.5, legY);
+
+    // Right: +1.0 LOCKSTEP solid amber swatch
+    ctx.fillStyle = 'rgba(255, 176, 0, 0.72)';
+    ctx.fillRect(rect.x + rect.width - 6 - swW, legY - swH * 0.5, swW, swH);
+    ctx.strokeStyle = THEME.ACCENT_AMBER_HI;
+    ctx.strokeRect(rect.x + rect.width - 5.5 - swW, legY - swH * 0.5 + 0.5, swW - 1, swH - 1);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = THEME.ACCENT_AMBER_HI;
+    drawEllipsizedText(ctx, '+1.0 LOCK', rect.x + rect.width - 22, legY, rect.width * 0.30);
+  }
+
   const fy = rect.y + rect.height - 9;
   ctx.font = font('micro', 12);
   ctx.textAlign = 'left';
   ctx.fillStyle = THEME.TEXT_MUTED;
-  ctx.fillText(`${props.windowDays}D PEARSON`, rect.x + 6, fy);
+  ctx.fillText(
+    showTwoRowFoot ? `${props.windowDays}D PEARSON` : '-1 INV ▒ 0 ▒ +1 LOCK',
+    rect.x + 6,
+    fy
+  );
   ctx.textAlign = 'right';
   ctx.fillStyle = THEME.ACCENT_AMBER_HI;
-  drawEllipsizedText(ctx, props.regimeTag, rect.x + rect.width - 6, fy, rect.width * 0.62);
+  drawEllipsizedText(ctx, props.regimeTag, rect.x + rect.width - 6, fy, rect.width * 0.56);
+
+  ctx.restore();
+}
+
+// =============================================================================
+// 16. SHARED REGIME SCORE RULER (0..40 RED | 40..60 AMBER | 60..100 GREEN)
+// =============================================================================
+
+function drawRegimeScoreRuler(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  score0to100: number
+): void {
+  const score = Math.max(0, Math.min(100, safeNum(score0to100, 50)));
+  const segs = Math.max(20, Math.min(30, Math.floor(w / 6)));
+  const segStep = (w - 4) / segs;
+
+  ctx.save();
+  ctx.fillStyle = '#020805';
+  ctx.fillRect(x, y, w, h);
+
+  for (let s = 0; s < segs; s++) {
+    const midScore = ((s + 0.5) / segs) * 100;
+    const zCol = getRegimeColor(midScore);
+    const lit = (s / segs) * 100 <= score + 0.5;
+    ctx.fillStyle = zCol;
+    ctx.globalAlpha = lit ? 0.92 : 0.22;
+    ctx.fillRect(x + 2 + s * segStep, y + 1.5, Math.max(1.5, segStep - 1.5), Math.max(2, h - 3));
+  }
+  ctx.globalAlpha = 1;
+
+  // Crisp 40 & 60 threshold boundary notches
+  const x40 = Math.round(x + 2 + (w - 4) * 0.4) + 0.5;
+  const x60 = Math.round(x + 2 + (w - 4) * 0.6) + 0.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x40, y);
+  ctx.lineTo(x40, y + h);
+  ctx.moveTo(x60, y);
+  ctx.lineTo(x60, y + h);
+  ctx.stroke();
+
+  // Frame
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.65)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+  // Luminous cursor pip right at score
+  const cx = x + 2 + (w - 4) * (score / 100);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(Math.round(cx - 1.5), y - 1, 3, h + 2);
+  ctx.restore();
+}
+
+// =============================================================================
+// 17. UNIVERSAL CALIBRATED HORIZONTAL SEGMENTED ZONE RAIL
+//     (PERP FUNDING, OI/MCAP, 25D SKEW, IV SPREAD, MVRV, COLD STORAGE, CB PREM, STABLECOINS)
+// =============================================================================
+
+export interface ZoneRailSegment {
+  from: number;
+  to: number;
+  color: string;
+  label?: string;
+  hatched?: boolean;
+}
+
+export interface ZoneRailTick {
+  val: number;
+  label: string;
+  emphasis?: boolean;
+}
+
+export interface ZoneRailPip {
+  label: string;
+  value: number;
+  color?: string;
+}
+
+export interface SegmentedZoneRailProps {
+  value: number | null;
+  minVal: number;
+  maxVal: number;
+  /** Fill origin (default minVal; pass 0 for zero-centered rails!) */
+  origin?: number;
+  zones: readonly ZoneRailSegment[];
+  ticks: readonly ZoneRailTick[];
+  pips?: readonly ZoneRailPip[];
+  showZoneLabels?: boolean;
+  segments?: number;
+}
+
+export function drawSegmentedZoneRail(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: SegmentedZoneRailProps
+): void {
+  const minV = safeNum(props.minVal, 0);
+  const maxV = Math.max(minV + 1e-4, safeNum(props.maxVal, 100));
+  const origin = props.origin !== undefined ? Math.max(minV, Math.min(maxV, props.origin)) : minV;
+  const hasVal = props.value !== null && Number.isFinite(props.value);
+  const clampedVal = hasVal ? Math.max(minV, Math.min(maxV, props.value!)) : origin;
+
+  const padX = 4;
+  const barX = rect.x + padX;
+  const barW = Math.max(48, rect.width - padX * 2);
+  const xAt = (v: number): number => {
+    const t = clamp01((v - minV) / (maxV - minV));
+    return barX + t * barW;
+  };
+
+  const hasPips = Boolean(props.pips && props.pips.length > 0 && rect.height >= 52);
+  const showZoneHdr = Boolean(props.showZoneLabels !== false && rect.height >= 40 && !hasPips);
+  const topH = hasPips ? 17 : showZoneHdr ? 14 : 4;
+  const botH = 15;
+  const barY = rect.y + topH;
+  const barH = Math.max(10, Math.min(18, rect.height - topH - botH - 2));
+
+  ctx.save();
+
+  // Optional Zone Semantic Micro-Labels cleanly above the rail
+  if (showZoneHdr) {
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    for (const z of props.zones) {
+      if (!z.label) continue;
+      const x0 = xAt(z.from);
+      const x1 = xAt(z.to);
+      const zw = x1 - x0;
+      if (zw < 34) continue;
+      ctx.fillStyle = z.color;
+      ctx.globalAlpha = 0.88;
+      drawEllipsizedText(ctx, z.label, (x0 + x1) * 0.5, rect.y + 7, zw - 4);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Optional Live Exchange Dispersion Pips Rail (e.g. HYP, GAT, BIT, OKX, DER)
+  if (hasPips && props.pips) {
+    const pipRailY = rect.y + 8;
+    const sorted = [...props.pips]
+      .filter((p) => Number.isFinite(p.value))
+      .sort((a, b) => a.value - b.value);
+
+    // Anti-collision horizontal stagger for pip labels
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    let prevRightX = barX - 2;
+    for (const p of sorted) {
+      const px = xAt(p.value);
+      const col = p.color ?? THEME.ACCENT_CYAN;
+      // Marker dot right above the rail
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, barY - 3, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      const tw = Math.ceil(ctx.measureText(p.label).width);
+      let tx = px - tw * 0.5;
+      if (tx < prevRightX + 3) tx = prevRightX + 3;
+      if (tx + tw <= barX + barW + 2) {
+        ctx.textAlign = 'left';
+        ctx.fillStyle = col;
+        ctx.fillText(p.label, tx, pipRailY - 1);
+        prevRightX = tx + tw;
+      }
+    }
+  }
+
+  // Recessed LED track shell
+  ctx.fillStyle = '#020805';
+  ctx.fillRect(barX, barY, barW, barH);
+
+  // Diagonal hazard hatching behind hatched danger zones
+  for (const z of props.zones) {
+    if (!z.hatched) continue;
+    const zx0 = xAt(z.from);
+    const zx1 = xAt(z.to);
+    const zw = zx1 - zx0;
+    if (zw < 4) continue;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(zx0, barY + 1, zw, barH - 2);
+    ctx.clip();
+    ctx.strokeStyle = z.color;
+    ctx.globalAlpha = 0.28;
+    ctx.lineWidth = 1.2;
+    for (let d = -barH; d < zw + barH; d += 6) {
+      ctx.beginPath();
+      ctx.moveTo(zx0 + d, barY + barH);
+      ctx.lineTo(zx0 + d + barH, barY);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Segmented backlit LED cells (permanently dim-lit in zone color, brilliantly lit origin -> value!)
+  const segCount = props.segments ?? Math.max(20, Math.min(44, Math.floor(barW / 6)));
+  const segStep = (barW - 4) / segCount;
+  const loLit = Math.min(origin, clampedVal);
+  const hiLit = Math.max(origin, clampedVal);
+
+  const findZoneColor = (v: number): string => {
+    for (const z of props.zones) {
+      if (v >= z.from && v <= z.to) return z.color;
+    }
+    return props.zones[props.zones.length - 1]?.color ?? THEME.TEXT_PRIMARY;
+  };
+
+  for (let s = 0; s < segCount; s++) {
+    const fMid = (s + 0.5) / segCount;
+    const sVal = minV + fMid * (maxV - minV);
+    const zCol = findZoneColor(sVal);
+    const isLit = hasVal && sVal >= loLit && sVal <= hiLit;
+    ctx.fillStyle = zCol;
+    ctx.globalAlpha = isLit ? 0.94 : 0.23;
+    ctx.fillRect(barX + 2 + s * segStep, barY + 2, Math.max(1.5, segStep - 1.5), Math.max(3, barH - 4));
+  }
+  ctx.globalAlpha = 1;
+
+  // Zone boundary dividers & zero hairline
+  for (const z of props.zones) {
+    if (z.from > minV + 1e-4 && z.from < maxV - 1e-4) {
+      const bx = Math.round(xAt(z.from)) + 0.5;
+      ctx.strokeStyle = Math.abs(z.from) < 1e-5 ? '#FFFFFF' : 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = Math.abs(z.from) < 1e-5 ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, barY);
+      ctx.lineTo(bx, barY + barH);
+      ctx.stroke();
+    }
+  }
+  if (origin > minV + 1e-4 && origin < maxV - 1e-4) {
+    const ox = Math.round(xAt(origin)) + 0.5;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(ox, barY - 1);
+    ctx.lineTo(ox, barY + barH + 1);
+    ctx.stroke();
+  }
+
+  // Track border
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.65)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+  // Luminous live cursor needle + top caret
+  if (hasVal) {
+    const nx = xAt(clampedVal);
+    const activeCol = findZoneColor(clampedVal);
+    ctx.strokeStyle = activeCol;
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(nx, barY - 2);
+    ctx.lineTo(nx, barY + barH + 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(nx, barY - 2);
+    ctx.lineTo(nx, barY + barH + 2);
+    ctx.stroke();
+
+    // Crisp pointer caret on top edge
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(nx, barY + 1);
+    ctx.lineTo(nx - 4, barY - 4);
+    ctx.lineTo(nx + 4, barY - 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Explicit Bottom Numeric Scale Ticks (anti-collision spaced!)
+  const tickY = barY + barH + 10;
+  ctx.font = font('micro', 12);
+  ctx.textBaseline = 'middle';
+  let lastLabelRight = -Infinity;
+  const sortedTicks = [...props.ticks].sort((a, b) => a.val - b.val);
+  for (let i = 0; i < sortedTicks.length; i++) {
+    const tk = sortedTicks[i];
+    const px = xAt(tk.val);
+    const isFirst = i === 0;
+    const isLast = i === sortedTicks.length - 1;
+    const tw = Math.ceil(ctx.measureText(tk.label).width);
+
+    // Tick notch
+    ctx.strokeStyle = tk.emphasis ? '#FFFFFF' : 'rgba(130, 200, 150, 0.55)';
+    ctx.lineWidth = tk.emphasis ? 1.4 : 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(px) + 0.5, barY + barH);
+    ctx.lineTo(Math.round(px) + 0.5, barY + barH + 3);
+    ctx.stroke();
+
+    let drawX = px;
+    let align: CanvasTextAlign = 'center';
+    let leftEdge = px - tw * 0.5;
+    let rightEdge = px + tw * 0.5;
+
+    if (isFirst || leftEdge < barX) {
+      drawX = barX;
+      align = 'left';
+      leftEdge = barX;
+      rightEdge = barX + tw;
+    } else if (isLast || rightEdge > barX + barW) {
+      drawX = barX + barW;
+      align = 'right';
+      rightEdge = barX + barW;
+      leftEdge = rightEdge - tw;
+    }
+
+    // Reserve room for last tick so interior ticks don't collide with it
+    const lastTk = sortedTicks[sortedTicks.length - 1];
+    const lastW = Math.ceil(ctx.measureText(lastTk.label).width);
+    const maxAllowedRight = isLast ? barX + barW + 2 : barX + barW - lastW - 6;
+
+    if (!isFirst && leftEdge < lastLabelRight + 5) continue;
+    if (!isLast && rightEdge > maxAllowedRight) continue;
+
+    lastLabelRight = rightEdge;
+    ctx.textAlign = align;
+    ctx.fillStyle = tk.emphasis ? '#FFFFFF' : THEME.TEXT_MUTED;
+    ctx.fillText(tk.label, drawX, tickY);
+  }
+
+  ctx.restore();
+}
+
+// =============================================================================
+// 18. DUAL-COLUMN VERTICAL ALPHA ELEVATION LADDER + TRIGGER FLAGS (TAB 2A)
+//     (REPLACES CRYPTIC RED ATTITUDE CIRCLE — INSTANT 0.3s COMPREHENSION!)
+// =============================================================================
+
+export interface AlphaElevationLadderProps {
+  sharpe1y: number;
+  sortino1y: number;
+  tiles: readonly RegimeTileSpec[];
+}
+
+export function drawAlphaElevationLadder(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: AlphaElevationLadderProps
+): void {
+  const sharpe = safeNum(props.sharpe1y, 0);
+  const sortino = safeNum(props.sortino1y, 0);
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(2, 9, 5, 0.94)';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  const sideBySide = rect.width >= 215;
+  const ladderW = sideBySide ? Math.round(rect.width * 0.58) : rect.width;
+  const ladderH = sideBySide ? rect.height : Math.max(96, Math.round(rect.height * 0.60));
+
+  // Ladder plot bounds (-2.0 to +3.0)
+  const minV = -2.0;
+  const maxV = 3.0;
+  const tickAxisW = 24;
+  const showStrataTags = ladderW >= 150;
+  const tagAxisW = showStrataTags ? 46 : 4;
+  const plotX = rect.x + tickAxisW + 4;
+  const plotY = rect.y + 18;
+  const plotW = Math.max(44, ladderW - tickAxisW - tagAxisW - 8);
+  const plotH = Math.max(48, ladderH - 46);
+  const yAt = (v: number): number => {
+    const c = Math.max(minV, Math.min(maxV, v));
+    return plotY + ((maxV - c) / (maxV - minV)) * plotH;
+  };
+
+  // Ladder header
+  ctx.font = font('micro', 12);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = THEME.ACCENT_CYAN;
+  drawEllipsizedText(ctx, 'ALPHA LADDER (1Y)', rect.x + ladderW * 0.5, rect.y + 9, ladderW - 8);
+
+  // Translucent horizontal regime strata across -2.0 -> +3.0
+  const strata: ReadonlyArray<{ from: number; to: number; fill: string; col: string; tag: string }> = [
+    { from: 2.0, to: 3.0, fill: 'rgba(76, 238, 255, 0.14)', col: THEME.ACCENT_CYAN, tag: 'ELITE' },
+    { from: 1.0, to: 2.0, fill: 'rgba(68, 255, 119, 0.12)', col: THEME.TEXT_PRIMARY, tag: 'STRG' },
+    { from: 0.0, to: 1.0, fill: 'rgba(255, 176, 0, 0.11)', col: THEME.ACCENT_AMBER_HI, tag: 'WEAK' },
+    { from: -2.0, to: 0.0, fill: 'rgba(255, 68, 56, 0.13)', col: THEME.ALERT_RED_TEXT, tag: 'LOSS' },
+  ];
+
+  for (const st of strata) {
+    const yTop = yAt(st.to);
+    const yBot = yAt(st.from);
+    ctx.fillStyle = st.fill;
+    ctx.fillRect(plotX, yTop, plotW, Math.max(1, yBot - yTop));
+    if (showStrataTags && yBot - yTop >= 14) {
+      ctx.font = font('micro', 12);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = st.col;
+      ctx.globalAlpha = 0.82;
+      drawEllipsizedText(ctx, st.tag, plotX + plotW + 3, (yTop + yBot) * 0.5, tagAxisW - 2);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Left numeric scale ticks (+3, +2, +1, 0, -1, -2) + horizontal hairline rules
+  const scaleTicks = [3, 2, 1, 0, -1, -2];
+  let lastTickY = -Infinity;
+  ctx.font = font('micro', 12);
+  for (const tv of scaleTicks) {
+    const py = yAt(tv);
+    const isZero = tv === 0;
+    ctx.strokeStyle = isZero ? 'rgba(255, 228, 143, 0.85)' : 'rgba(28, 92, 49, 0.30)';
+    ctx.lineWidth = isZero ? 1.5 : 1;
+    ctx.beginPath();
+    ctx.moveTo(plotX, Math.round(py) + 0.5);
+    ctx.lineTo(plotX + plotW, Math.round(py) + 0.5);
+    ctx.stroke();
+
+    if (isZero || py - lastTickY >= 14) {
+      lastTickY = py;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isZero ? '#FFFFFF' : THEME.TEXT_MUTED;
+      ctx.fillText(tv > 0 ? `+${tv}` : `${tv}`, plotX - 3, py);
+    }
+  }
+
+  // Two side-by-side segmented vertical LED columns (SHP and SRT) lighting UP or DOWN from 0.0!
+  const zeroY = yAt(0);
+  const colGap = Math.max(6, Math.round(plotW * 0.12));
+  const colW = Math.max(14, Math.min(28, Math.floor((plotW - colGap * 3) * 0.5)));
+  const totalColsW = colW * 2 + colGap;
+  const col0X = plotX + Math.round((plotW - totalColsW) * 0.5);
+
+  const cols = [
+    { label: 'SHP', val: sharpe, x: col0X },
+    { label: 'SRT', val: sortino, x: col0X + colW + colGap },
+  ];
+
+  const ledCount = Math.max(12, Math.min(22, Math.floor(plotH / 6)));
+  const ledStep = plotH / ledCount;
+
+  for (const c of cols) {
+    const clamped = Math.max(minV, Math.min(maxV, c.val));
+    const valY = yAt(clamped);
+    const loV = Math.min(0, clamped);
+    const hiV = Math.max(0, clamped);
+    const activeCol =
+      c.val >= 2.0
+        ? THEME.ACCENT_CYAN
+        : c.val >= 1.0
+          ? THEME.TEXT_PRIMARY
+          : c.val >= 0
+            ? THEME.ACCENT_AMBER_HI
+            : THEME.ALERT_RED_TEXT;
+
+    // Column recessed bezel
+    ctx.fillStyle = 'rgba(2, 8, 5, 0.72)';
+    ctx.fillRect(c.x, plotY, colW, plotH);
+
+    for (let s = 0; s < ledCount; s++) {
+      const fMid = (s + 0.5) / ledCount; // 0 = top (+3), 1 = bottom (-2)
+      const sVal = maxV - fMid * (maxV - minV);
+      const zCol =
+        sVal >= 2.0
+          ? THEME.ACCENT_CYAN
+          : sVal >= 1.0
+            ? THEME.TEXT_PRIMARY
+            : sVal >= 0
+              ? THEME.ACCENT_AMBER
+              : THEME.ALERT_RED_TEXT;
+      const isLit = sVal >= loV && sVal <= hiV;
+      ctx.fillStyle = zCol;
+      ctx.globalAlpha = isLit ? 0.94 : 0.16;
+      ctx.fillRect(c.x + 2, plotY + s * ledStep + 1, Math.max(4, colW - 4), Math.max(2, ledStep - 2));
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = 'rgba(28, 92, 49, 0.60)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(c.x + 0.5, plotY + 0.5, colW - 1, plotH - 1);
+
+    // Bright tip cap at live value
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(c.x - 1, Math.round(valY) - 1, colW + 2, 2.5);
+
+    // 2-line stacked readout cleanly centered under each column (SHP / -1.1 and SRT / -1.4 — zero horizontal collision!)
+    const footY1 = plotY + plotH + 9;
+    const footY2 = plotY + plotH + 21;
+    const colReadMaxW = Math.max(colW + colGap - 2, 34);
+    ctx.font = font('micro', 12);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = THEME.TEXT_SECONDARY;
+    drawEllipsizedText(ctx, c.label, c.x + colW * 0.5, footY1, colReadMaxW);
+    ctx.fillStyle = activeCol;
+    drawEllipsizedText(
+      ctx,
+      `${c.val >= 0 ? '+' : ''}${c.val.toFixed(1)}`,
+      c.x + colW * 0.5,
+      footY2,
+      colReadMaxW
+    );
+  }
+
+  // Re-stroke zero breakeven bar crisply over columns
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(plotX, Math.round(zeroY) + 0.5);
+  ctx.lineTo(plotX + plotW, Math.round(zeroY) + 0.5);
+  ctx.stroke();
+
+  // Plot outline
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(plotX + 0.5, plotY + 0.5, plotW - 1, plotH - 1);
+
+  // Right Side: 4 Stacked Backlit Aerospace Trigger Flags
+  const tx0 = sideBySide ? rect.x + ladderW + 3 : rect.x + 5;
+  const ty0 = sideBySide ? rect.y + 8 : rect.y + ladderH + 2;
+  const twArea = sideBySide ? Math.max(54, rect.width - ladderW - 8) : rect.width - 10;
+  const thArea = sideBySide ? rect.height - 16 : Math.max(40, rect.height - ladderH - 6);
+  const gap = 5;
+  const tiles = props.tiles.slice(0, 4);
+
+  if (sideBySide) {
+    const rowH = Math.max(18, Math.floor((thArea - gap * (tiles.length - 1)) / Math.max(1, tiles.length)));
+    tiles.forEach((t, idx) => {
+      drawRegimeTile(ctx, { x: tx0, y: ty0 + idx * (rowH + gap), width: twArea, height: rowH }, t);
+    });
+  } else {
+    const colW2 = Math.floor((twArea - gap) / 2);
+    const rowH2 = Math.floor((thArea - gap) / 2);
+    tiles.forEach((t, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const w = col === 1 ? twArea - colW2 - gap : colW2;
+      drawRegimeTile(ctx, { x: tx0 + col * (colW2 + gap), y: ty0 + row * (rowH2 + gap), width: w, height: rowH2 }, t);
+    });
+  }
+
+  ctx.restore();
+}
+
+// =============================================================================
+// 19. PROPORTIONAL 5-VENUE STACKED OI BAR (TAB 2B)
+// =============================================================================
+
+export interface VenueStackItem {
+  label: string;
+  oiUsd: number;
+}
+
+const VENUE_PALETTE = [
+  THEME.ACCENT_CYAN,
+  THEME.TEXT_PRIMARY,
+  THEME.ACCENT_AMBER_HI,
+  '#A6FFCC',
+  '#FF9B6A',
+] as const;
+
+export function drawProportionalVenueStack(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  venues: readonly VenueStackItem[]
+): void {
+  const valid = [...venues].filter((v) => Number.isFinite(v.oiUsd) && v.oiUsd > 0).sort((a, b) => b.oiUsd - a.oiUsd);
+  const total = valid.reduce((acc, v) => acc + v.oiUsd, 0);
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(2, 9, 5, 0.92)';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  if (valid.length === 0 || total <= 0) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SYNCING VENUE OI SHARES...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    ctx.restore();
+    return;
+  }
+
+  const showLegend = rect.height >= 36;
+  const barX = rect.x + 4;
+  const barY = rect.y + 4;
+  const barW = Math.max(40, rect.width - 8);
+  const barH = showLegend ? Math.max(12, Math.min(18, rect.height - 22)) : Math.max(10, rect.height - 8);
+
+  let curX = barX;
+  valid.forEach((v, idx) => {
+    const share = v.oiUsd / total;
+    const sw = idx === valid.length - 1 ? Math.max(2, barX + barW - curX) : Math.max(2, Math.round(share * barW));
+    const col = VENUE_PALETTE[idx % VENUE_PALETTE.length];
+
+    ctx.fillStyle = col;
+    ctx.globalAlpha = 0.34;
+    ctx.fillRect(curX, barY, Math.max(1, sw - 1), barH);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = col;
+    ctx.fillRect(curX, barY, Math.max(1, sw - 1), 2.5);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(curX + 0.5, barY + 0.5, Math.max(1, sw - 2), barH - 1);
+
+    if (sw >= 54) {
+      ctx.font = font('micro', 12);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawEllipsizedText(ctx, `${v.label} ${Math.round(share * 100)}%`, curX + sw * 0.5, barY + barH * 0.5 + 1, sw - 4);
+    } else if (sw >= 28) {
+      ctx.font = font('micro', 12);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawEllipsizedText(ctx, v.label, curX + sw * 0.5, barY + barH * 0.5 + 1, sw - 3);
+    }
+    curX += sw;
+  });
+
+  if (showLegend) {
+    const ly = rect.y + rect.height - 8;
+    ctx.font = font('micro', 12);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    let lx = barX;
+    for (let i = 0; i < valid.length; i++) {
+      const v = valid[i];
+      const col = VENUE_PALETTE[i % VENUE_PALETTE.length];
+      const txt = `${v.label} ${Math.round((v.oiUsd / total) * 100)}%`;
+      const tw = Math.ceil(ctx.measureText(txt).width);
+      if (lx > barX && lx + tw + 12 > rect.x + rect.width - 4) break;
+      ctx.fillStyle = col;
+      ctx.fillRect(lx, ly - 3, 6, 6);
+      ctx.fillStyle = THEME.TEXT_SECONDARY;
+      ctx.fillText(txt, lx + 8, ly);
+      lx += tw + 14;
+    }
+  }
+
+  ctx.restore();
+}
+
+// =============================================================================
+// 20. CALIBRATED VERTICAL STRATA SCALE COLUMN
+//     (TAB 4 BANK RESERVES, TAB 4 SOFR-IORB, TAB 5 HY CREDIT + 4W VELOCITY BAR)
+// =============================================================================
+
+export interface VerticalStratumSpec {
+  from: number;
+  to: number;
+  color: string;
+  label?: string;
+  hatched?: boolean;
+}
+
+export interface CalibratedVerticalScaleProps {
+  title?: string;
+  value: number;
+  minVal: number;
+  maxVal: number;
+  strata: readonly VerticalStratumSpec[];
+  ticks: readonly ZoneRailTick[];
+  valueText: string;
+  statusText?: string;
+  isAlarm?: boolean;
+  timeSec?: number;
+  /** Optional bottom velocity tripwire bar (e.g. Tab 5 HY OAS 4W Δ 0 -> +50 BP) */
+  velocityBar?: {
+    label: string;
+    value: number;
+    maxVal: number;
+    tripwireVal: number;
+    valueText: string;
+  };
+}
+
+export function drawCalibratedVerticalScale(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: CalibratedVerticalScaleProps
+): void {
+  const minV = safeNum(props.minVal, 0);
+  const maxV = Math.max(minV + 1e-4, safeNum(props.maxVal, 100));
+  const val = Math.max(minV, Math.min(maxV, safeNum(props.value, minV)));
+  const pulse = 0.5 + 0.5 * Math.sin((props.timeSec ?? 0) * 7.0);
+
+  const findStratumColor = (v: number): string => {
+    for (const st of props.strata) {
+      if (v >= st.from && v <= st.to) return st.color;
+    }
+    return props.strata[props.strata.length - 1]?.color ?? THEME.TEXT_PRIMARY;
+  };
+  const activeCol = props.isAlarm ? THEME.ALERT_RED_TEXT : findStratumColor(val);
+
+  ctx.save();
+  ctx.fillStyle = props.isAlarm
+    ? `rgba(48, 10, 8, ${(0.82 + pulse * 0.14).toFixed(3)})`
+    : 'rgba(2, 9, 5, 0.94)';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = props.isAlarm ? THEME.ALERT_RED_STROKE : 'rgba(28, 92, 49, 0.58)';
+  ctx.lineWidth = props.isAlarm ? 1.5 : 1.05;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  const topPad = props.title ? 20 : 8;
+  const velH = props.velocityBar ? 32 : 0;
+  const footH = (props.statusText ? 42 : 26) + velH;
+  const colTop = rect.y + topPad;
+  const colBot = rect.y + rect.height - footH;
+  const colH = Math.max(42, colBot - colTop);
+
+  if (props.title) {
+    ctx.font = font('micro', 12);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = props.isAlarm ? '#FFE4DE' : THEME.ACCENT_AMBER_HI;
+    drawEllipsizedText(ctx, props.title, rect.x + rect.width * 0.5, rect.y + 10, rect.width - 8);
+  }
+
+  // Dynamically measure left tick column & right zone-tag column
+  ctx.font = font('micro', 12);
+  let maxTickW = 28;
+  for (const tk of props.ticks) {
+    const w = Math.ceil(ctx.measureText(tk.label).width);
+    if (w > maxTickW) maxTickW = w;
+  }
+  const tickColW = Math.min(44, maxTickW + 5);
+  const showRightTags = rect.width >= tickColW + 66;
+  const shaftW = Math.max(14, Math.min(22, Math.round(rect.width * 0.18)));
+  const shaftX = rect.x + tickColW + 4;
+  const yAt = (v: number): number => colTop + ((maxV - Math.max(minV, Math.min(maxV, v))) / (maxV - minV)) * colH;
+
+  // Recessed vertical shaft
+  ctx.fillStyle = '#020704';
+  ctx.fillRect(shaftX, colTop, shaftW, colH);
+
+  // Hatched danger strata wash inside shaft
+  for (const st of props.strata) {
+    const syTop = yAt(st.to);
+    const syBot = yAt(st.from);
+    const sh = Math.max(1, syBot - syTop);
+    if (st.hatched) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(shaftX + 1, syTop, shaftW - 2, sh);
+      ctx.clip();
+      ctx.strokeStyle = st.color;
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = 1.2;
+      for (let d = -shaftW; d < sh + shaftW; d += 6) {
+        ctx.beginPath();
+        ctx.moveTo(shaftX, syTop + d);
+        ctx.lineTo(shaftX + shaftW, syTop + d - shaftW);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (showRightTags && st.label && sh >= 14) {
+      ctx.font = font('micro', 12);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = st.color;
+      ctx.globalAlpha = 0.88;
+      const rightTagX = shaftX + shaftW + 6;
+      drawEllipsizedText(ctx, st.label, rightTagX, (syTop + syBot) * 0.5, Math.max(24, rect.x + rect.width - rightTagX - 4));
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Segmented LED rungs along the vertical column (dim-backlit by stratum, lit up to live val)
+  const segCount = Math.max(14, Math.min(26, Math.floor(colH / 5)));
+  const segStep = (colH - 4) / segCount;
+  for (let s = 0; s < segCount; s++) {
+    const fMid = (s + 0.5) / segCount; // 0 = bottom (minV), 1 = top (maxV)
+    const sVal = minV + fMid * (maxV - minV);
+    const sCol = findStratumColor(sVal);
+    const isLit = sVal <= val + (maxV - minV) * 0.015;
+    const sy = colBot - 2 - (s + 1) * segStep;
+    ctx.fillStyle = sCol;
+    ctx.globalAlpha = isLit ? 0.94 : 0.23;
+    ctx.fillRect(shaftX + 2, sy + 0.8, Math.max(6, shaftW - 4), Math.max(2, segStep - 1.6));
+  }
+  ctx.globalAlpha = 1;
+
+  // Stratum boundary lines
+  for (const st of props.strata) {
+    if (st.from > minV + 1e-4 && st.from < maxV - 1e-4) {
+      const by = Math.round(yAt(st.from)) + 0.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(shaftX - 2, by);
+      ctx.lineTo(shaftX + shaftW + 2, by);
+      ctx.stroke();
+    }
+  }
+
+  // Shaft border
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(shaftX + 0.5, colTop + 0.5, shaftW - 1, colH - 1);
+
+  // Explicit Left Numeric Scale Ticks (anti-collision spaced!)
+  const sortedTicks = [...props.ticks].sort((a, b) => b.val - a.val);
+  let lastY = -Infinity;
+  ctx.font = font('micro', 12);
+  ctx.textBaseline = 'middle';
+  for (const tk of sortedTicks) {
+    const ty = yAt(tk.val);
+    ctx.strokeStyle = tk.emphasis ? THEME.ALERT_RED_STROKE : 'rgba(130, 200, 150, 0.55)';
+    ctx.lineWidth = tk.emphasis ? 1.6 : 1;
+    ctx.beginPath();
+    ctx.moveTo(shaftX - 3, Math.round(ty) + 0.5);
+    ctx.lineTo(shaftX, Math.round(ty) + 0.5);
+    ctx.stroke();
+
+    if (ty - lastY < 13 && !tk.emphasis) continue;
+    lastY = ty;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = tk.emphasis ? THEME.ALERT_RED_TEXT : THEME.TEXT_MUTED;
+    drawEllipsizedText(ctx, tk.label, shaftX - 4, ty, tickColW);
+  }
+
+  // Bright Live Pointer Arrow & Datum Line
+  const py = yAt(val);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(shaftX - 4, py);
+  ctx.lineTo(shaftX + shaftW + 4, py);
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.moveTo(shaftX + shaftW + 2, py);
+  ctx.lineTo(shaftX + shaftW + 8, py - 4);
+  ctx.lineTo(shaftX + shaftW + 8, py + 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Digital Value + Status Footer (generous 15px clearance below bottom $2.5T tick!)
+  const cx = rect.x + rect.width * 0.5;
+  const valY = colBot + 16;
+  ctx.textAlign = 'center';
+  ctx.font = font('data', 13);
+  ctx.fillStyle = activeCol;
+  drawEllipsizedText(ctx, props.valueText, cx, valY, rect.width - 8);
+
+  if (props.statusText) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = props.isAlarm ? '#FFE4DE' : THEME.TEXT_SECONDARY;
+    drawEllipsizedText(ctx, props.statusText, cx, valY + 15, rect.width - 8);
+  }
+
+  // Optional 4W Δ Velocity Tripwire Bar (Tab 5 HY Credit!)
+  if (props.velocityBar) {
+    const vb = props.velocityBar;
+    const vy = rect.y + rect.height - 29;
+    const vx = rect.x + 6;
+    const vw = Math.max(40, rect.width - 12);
+    const tripHit = vb.value >= vb.tripwireVal;
+    const vCol = tripHit ? THEME.ALERT_RED_TEXT : vb.value >= vb.tripwireVal * 0.6 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_PRIMARY;
+
+    ctx.font = font('micro', 12);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    drawEllipsizedText(ctx, vb.label, vx, vy + 6, vw * 0.58);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = vCol;
+    drawEllipsizedText(ctx, vb.valueText, vx + vw, vy + 6, vw * 0.46);
+
+    const barY = vy + 14;
+    const barH = 9;
+    ctx.fillStyle = '#020704';
+    ctx.fillRect(vx, barY, vw, barH);
+    const vSegs = 14;
+    const vStep = (vw - 2) / vSegs;
+    const vRatio = clamp01(Math.max(0, vb.value) / Math.max(1, vb.maxVal));
+    const tripRatio = clamp01(vb.tripwireVal / Math.max(1, vb.maxVal));
+    for (let s = 0; s < vSegs; s++) {
+      const f = (s + 0.5) / vSegs;
+      const sc = f >= tripRatio ? THEME.ALERT_RED_TEXT : f >= tripRatio * 0.6 ? THEME.ACCENT_AMBER : THEME.TEXT_PRIMARY;
+      ctx.fillStyle = sc;
+      ctx.globalAlpha = f <= vRatio + 0.02 ? 0.94 : 0.20;
+      ctx.fillRect(vx + 1 + s * vStep, barY + 1.5, Math.max(1.5, vStep - 1.5), barH - 3);
+    }
+    ctx.globalAlpha = 1;
+    // Tripwire marker tick
+    const tx = vx + 1 + (vw - 2) * tripRatio;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(tx, barY - 1);
+    ctx.lineTo(tx, barY + barH + 1);
+    ctx.stroke();
+
+    ctx.strokeStyle = tripHit ? THEME.ALERT_RED_STROKE : THEME.BORDER_SUBTLE;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(vx + 0.5, barY + 0.5, vw - 1, barH - 1);
+  }
 
   ctx.restore();
 }

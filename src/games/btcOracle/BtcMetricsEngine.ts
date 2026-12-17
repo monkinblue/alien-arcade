@@ -24,6 +24,8 @@ import {
   type CrossAssetSnapshotFile,
   type DailyBtcPoint,
   type DateValuePoint,
+  type DeribitIvTermPoint,
+  type DeribitVolSmile30d,
   type DerivativesSnapshot,
   type EtfFlowDailyPoint,
   type G3BalanceSheetPoint,
@@ -1126,18 +1128,19 @@ function black76Delta(
 /** Linearly interpolates IV at a target delta from a sorted (ascending by delta) array of { delta, iv }. */
 function interpolateIvAtDelta(
   pts: ReadonlyArray<{ delta: number; iv: number }>,
-  targetDelta: number
+  targetDelta: number,
+  maxEdgeGap = 0.12
 ): number | null {
   if (pts.length === 0) return null;
   if (pts.length === 1) {
-    return Math.abs(pts[0].delta - targetDelta) <= 0.15 ? pts[0].iv : null;
+    return Math.abs(pts[0].delta - targetDelta) <= maxEdgeGap ? pts[0].iv : null;
   }
   if (targetDelta <= pts[0].delta) {
-    return Math.abs(pts[0].delta - targetDelta) <= 0.12 ? pts[0].iv : null;
+    return Math.abs(pts[0].delta - targetDelta) <= maxEdgeGap ? pts[0].iv : null;
   }
   const last = pts[pts.length - 1];
   if (targetDelta >= last.delta) {
-    return Math.abs(last.delta - targetDelta) <= 0.12 ? last.iv : null;
+    return Math.abs(last.delta - targetDelta) <= maxEdgeGap ? last.iv : null;
   }
 
   for (let i = 0; i < pts.length - 1; i++) {
@@ -1157,6 +1160,10 @@ interface ExpirySurfacePoint {
   timeYears: number;
   atmIvPct: number;
   skew25d: number | null;
+  call10dIv: number | null;
+  call25dIv: number | null;
+  put25dIv: number | null;
+  put10dIv: number | null;
 }
 
 function interpolateConstantMaturityIv(
@@ -1193,32 +1200,44 @@ function interpolateConstantMaturityIv(
   return null;
 }
 
-function interpolateConstantMaturitySkew(
+function interpolateConstantMaturityLinear(
   surfaces: readonly ExpirySurfacePoint[],
-  targetYears: number
+  targetYears: number,
+  getter: (s: ExpirySurfacePoint) => number | null
 ): number | null {
-  const withSkew = surfaces.filter((s) => s.skew25d !== null) as Array<{
-    timeYears: number;
-    skew25d: number;
-  }>;
-  if (withSkew.length === 0) return null;
-  if (withSkew.length === 1) return withSkew[0].skew25d;
-  if (targetYears <= withSkew[0].timeYears) return withSkew[0].skew25d;
-  const last = withSkew[withSkew.length - 1];
-  if (targetYears >= last.timeYears) return last.skew25d;
+  const valid: Array<{ timeYears: number; val: number }> = [];
+  for (let i = 0; i < surfaces.length; i++) {
+    const v = getter(surfaces[i]);
+    if (v !== null && Number.isFinite(v)) {
+      valid.push({ timeYears: surfaces[i].timeYears, val: v });
+    }
+  }
+  if (valid.length === 0) return null;
+  if (valid.length === 1) return valid[0].val;
+  if (targetYears <= valid[0].timeYears) return valid[0].val;
+  const last = valid[valid.length - 1];
+  if (targetYears >= last.timeYears) return last.val;
 
-  for (let i = 0; i < withSkew.length - 1; i++) {
-    const a = withSkew[i];
-    const b = withSkew[i + 1];
+  for (let i = 0; i < valid.length - 1; i++) {
+    const a = valid[i];
+    const b = valid[i + 1];
     if (a.timeYears <= targetYears && b.timeYears >= targetYears) {
       const span = b.timeYears - a.timeYears;
-      if (span < 1e-7) return (a.skew25d + b.skew25d) * 0.5;
+      if (span < 1e-7) return (a.val + b.val) * 0.5;
       const frac = (targetYears - a.timeYears) / span;
-      return a.skew25d + frac * (b.skew25d - a.skew25d);
+      return a.val + frac * (b.val - a.val);
     }
   }
   return null;
 }
+
+const DERIBIT_TERM_TENORS: ReadonlyArray<{ tenorDays: number; label: string }> = [
+  { tenorDays: 7, label: '7D' },
+  { tenorDays: 14, label: '14D' },
+  { tenorDays: 30, label: '30D' },
+  { tenorDays: 60, label: '60D' },
+  { tenorDays: 90, label: '90D' },
+];
 
 export function computeDeribitSurface(
   options: readonly DeribitOptionRawQuote[],
@@ -1228,10 +1247,20 @@ export function computeDeribitSurface(
   iv7d: number | null;
   iv30d: number | null;
   ivTermSpreadPct: number | null;
+  ivTermCurve: DeribitIvTermPoint[];
+  volSmile30d: DeribitVolSmile30d | null;
   parsedCount: number;
 } {
   if (options.length === 0) {
-    return { skew25d: null, iv7d: null, iv30d: null, ivTermSpreadPct: null, parsedCount: 0 };
+    return {
+      skew25d: null,
+      iv7d: null,
+      iv30d: null,
+      ivTermSpreadPct: null,
+      ivTermCurve: [],
+      volSmile30d: null,
+      parsedCount: 0,
+    };
   }
 
   const byExpiry = new Map<number, DeribitOptionRawQuote[]>();
@@ -1263,9 +1292,9 @@ export function computeDeribitSurface(
         q.markIvPct / 100,
         q.optionType
       );
-      if (q.optionType === 'C' && delta > 0.05 && delta < 0.95) {
+      if (q.optionType === 'C' && delta > 0.02 && delta < 0.98) {
         callPts.push({ delta, iv: q.markIvPct });
-      } else if (q.optionType === 'P' && delta < -0.05 && delta > -0.95) {
+      } else if (q.optionType === 'P' && delta < -0.02 && delta > -0.98) {
         putPts.push({ delta, iv: q.markIvPct });
       }
     }
@@ -1282,28 +1311,91 @@ export function computeDeribitSurface(
         : callAtm ?? putAtm;
     if (atmIvPct === null || !Number.isFinite(atmIvPct)) continue;
 
-    const put25 = interpolateIvAtDelta(putPts, -0.25);
-    const call25 = interpolateIvAtDelta(callPts, 0.25);
+    const call10dIv = interpolateIvAtDelta(callPts, 0.1, 0.06);
+    const call25dIv = interpolateIvAtDelta(callPts, 0.25, 0.12);
+    const put25dIv = interpolateIvAtDelta(putPts, -0.25, 0.12);
+    const put10dIv = interpolateIvAtDelta(putPts, -0.1, 0.06);
     const skew25d =
-      put25 !== null && call25 !== null && Number.isFinite(put25 - call25)
-        ? put25 - call25
+      put25dIv !== null && call25dIv !== null && Number.isFinite(put25dIv - call25dIv)
+        ? put25dIv - call25dIv
         : null;
 
-    surfaces.push({ timeYears, atmIvPct, skew25d });
+    surfaces.push({
+      timeYears,
+      atmIvPct,
+      skew25d,
+      call10dIv,
+      call25dIv,
+      put25dIv,
+      put10dIv,
+    });
   }
 
   surfaces.sort((a, b) => a.timeYears - b.timeYears);
   if (surfaces.length === 0) {
-    return { skew25d: null, iv7d: null, iv30d: null, ivTermSpreadPct: null, parsedCount };
+    return {
+      skew25d: null,
+      iv7d: null,
+      iv30d: null,
+      ivTermSpreadPct: null,
+      ivTermCurve: [],
+      volSmile30d: null,
+      parsedCount,
+    };
   }
 
+  const target30Y = 30 / 365.25;
   const iv7d = interpolateConstantMaturityIv(surfaces, 7 / 365.25);
-  const iv30d = interpolateConstantMaturityIv(surfaces, 30 / 365.25);
-  const skew25d = interpolateConstantMaturitySkew(surfaces, 30 / 365.25);
+  const iv30d = interpolateConstantMaturityIv(surfaces, target30Y);
+  const skew25d = interpolateConstantMaturityLinear(surfaces, target30Y, (s) => s.skew25d);
   const ivTermSpreadPct =
     iv7d !== null && iv30d !== null ? iv7d - iv30d : null;
 
-  return { skew25d, iv7d, iv30d, ivTermSpreadPct, parsedCount };
+  // Multi-tenor constant-maturity ATM IV curve across live available surface range
+  const minSurfaceDays = surfaces[0].timeYears * 365.25;
+  const maxSurfaceDays = surfaces[surfaces.length - 1].timeYears * 365.25;
+  const ivTermCurve: DeribitIvTermPoint[] = [];
+  for (let i = 0; i < DERIBIT_TERM_TENORS.length; i++) {
+    const t = DERIBIT_TERM_TENORS[i];
+    if (t.tenorDays < minSurfaceDays - 2.5 || t.tenorDays > maxSurfaceDays + 7.0) {
+      continue;
+    }
+    const ivPct = interpolateConstantMaturityIv(surfaces, t.tenorDays / 365.25);
+    if (ivPct !== null && Number.isFinite(ivPct) && ivPct > 0) {
+      ivTermCurve.push({ tenorDays: t.tenorDays, label: t.label, ivPct });
+    }
+  }
+
+  // 30D constant-maturity volatility smile across 10D/25D calls, ATM, and 25D/10D puts
+  const call10dIv = interpolateConstantMaturityLinear(surfaces, target30Y, (s) => s.call10dIv);
+  const call25dIv = interpolateConstantMaturityLinear(surfaces, target30Y, (s) => s.call25dIv);
+  const put25dIv = interpolateConstantMaturityLinear(surfaces, target30Y, (s) => s.put25dIv);
+  const put10dIv = interpolateConstantMaturityLinear(surfaces, target30Y, (s) => s.put10dIv);
+  const hasSmile =
+    iv30d !== null ||
+    call25dIv !== null ||
+    put25dIv !== null ||
+    call10dIv !== null ||
+    put10dIv !== null;
+  const volSmile30d: DeribitVolSmile30d | null = hasSmile
+    ? {
+        call10dIv,
+        call25dIv,
+        atmIv: iv30d,
+        put25dIv,
+        put10dIv,
+      }
+    : null;
+
+  return {
+    skew25d,
+    iv7d,
+    iv30d,
+    ivTermSpreadPct,
+    ivTermCurve,
+    volSmile30d,
+    parsedCount,
+  };
 }
 
 export function computeDerivativesSnapshot(
@@ -1384,6 +1476,8 @@ export function computeDerivativesSnapshot(
     deribitIv7d: surface.iv7d,
     deribitIv30d: surface.iv30d,
     ivTermSpreadPct: surface.ivTermSpreadPct,
+    ivTermCurve: surface.ivTermCurve,
+    volSmile30d: surface.volSmile30d,
     dvolIndex: raw.dvolIndex,
     optionsParsedCount: surface.parsedCount,
     crowdedLeverageFlag,
@@ -1656,6 +1750,7 @@ export function computeOnChainFlowsSnapshot(params: {
       asOfDate: mvrvAsOf,
       asOfDateStr: mvrvAsOf,
       history: mvrvHistory.slice(-365),
+      history1y: mvrvHistory.slice(-365),
     },
     sth: {
       realizedPrice: sthRpVal,
@@ -1685,6 +1780,7 @@ export function computeOnChainFlowsSnapshot(params: {
       asOfDate: lthAsOf,
       asOfDateStr: lthAsOf,
       history: lthHist.slice(-180),
+      history90d: lthHist.slice(-90),
     },
     etfFlows: {
       rolling5dNetBtc,
@@ -1969,6 +2065,10 @@ export function computeMacroPlumbingSnapshot(
       dangerFlag: latestStress.spreadBps > 5.0,
       sofrSource: usingLiveSofr ? 'NYFED_DAILY' : 'FRED_SOFR',
       history: stressHistory.slice(-120),
+      history30d: stressHistory.slice(-60).map((pt) => ({
+        date: pt.dateStr,
+        spreadBps: pt.spreadBps,
+      })),
       asOfDateStr: latestStress.dateStr,
     },
     source: sourceLabel,

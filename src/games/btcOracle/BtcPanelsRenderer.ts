@@ -30,30 +30,33 @@ import {
 } from './BtcBeginnerIntel';
 import {
   drawHashrateChart,
+  drawIvTermCurveChart,
   drawLowerOscillatorChart,
   drawMainPriceChart,
   drawMultiLineMacroScope,
+  drawSignedHistogram,
   drawSparklinePlot,
+  drawVolSmileChart,
+  drawZonedSparkline,
   filterCandlesByTimeframe,
   type MacroScopePoint,
   type MacroScopeSeries,
 } from './BtcChartRenderer';
 import {
   clamp01,
-  drawAvionicsArcGauge,
+  drawAlphaElevationLadder,
   drawBidirectionalThrustBars,
-  drawCenterZeroNeedleDial,
+  drawCalibratedVerticalScale,
   drawCompositeRegimeDial,
   drawCorrelationMatrixHeatmap,
   drawCowenRiskDial,
-  drawDualBugVolatilityDial,
   drawFlowAbsorptionBars,
   drawLunarFuelWedge,
   drawNostromoPanelFrame,
   drawPillarStatusCard,
-  drawSharpeAttitudeAndRegimePod,
+  drawProportionalVenueStack,
+  drawSegmentedZoneRail,
   drawStationTabsStrip,
-  drawStressAltimeterTape,
   drawTelemetryRibbon,
   formatBillions,
   formatBps,
@@ -845,7 +848,7 @@ export class BtcPanelsRenderer {
         state: metrics.piCycle.isCrossed ? 'NOGO' : 'GO',
       },
     ];
-    drawSharpeAttitudeAndRegimePod(ctx, flagsInner, {
+    drawAlphaElevationLadder(ctx, flagsInner, {
       sharpe1y: metrics.volatility.sharpe1y,
       sortino1y: metrics.volatility.sortino1y,
       tiles: riskTiles,
@@ -937,9 +940,25 @@ export class BtcPanelsRenderer {
     const cardW = Math.floor((rightW - gap) * 0.5);
     const cardH = Math.floor((rect.height - gap) * 0.5);
 
-    // Card (1) Top-Left: OI-Weighted Perpetual Funding Rate (Ann %)
+    // Card (1) Top-Left: Calibrated Horizontal "Funding Pressure Chamber" + 5 Venue Pips + Zoned 30D Scope
     const fundAnn = safeNum(derivatives.oiWeightedFundingAnnPct, 0);
     const fundAlert = fundAnn > 25;
+    const fundCol = fundAlert
+      ? THEME.ALERT_RED_TEXT
+      : fundAnn >= 15
+        ? THEME.ACCENT_AMBER_HI
+        : fundAnn < 0
+          ? THEME.ACCENT_CYAN
+          : THEME.TEXT_PRIMARY;
+    const fundVerdict = derivatives.crowdedLeverageFlag
+      ? 'CROWDED >+25%'
+      : fundAnn > 25
+        ? 'OVERHEATED >+25%'
+        : fundAnn >= 15
+          ? 'WARM LONG BIAS'
+          : fundAnn < 0
+            ? 'FLUSH NEGATIVE'
+            : 'HEALTHY CARRY';
     const fundInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX, y: rect.y, width: cardW, height: cardH },
@@ -948,43 +967,99 @@ export class BtcPanelsRenderer {
         subtitle: `${derivatives.venues.length} VENUES OI-WT`,
         badgeText: derivFresh.text,
         badgeTone: fundAlert ? 'red' : derivFresh.tone,
-        accentColor: fundAlert ? THEME.ALERT_RED_STROKE : fundAnn < 0 ? THEME.TEXT_PRIMARY : THEME.ACCENT_AMBER,
+        accentColor: fundAlert ? THEME.ALERT_RED_STROKE : fundAnn < 0 ? THEME.ACCENT_CYAN : THEME.TEXT_PRIMARY,
         timeSec,
         ...this.helpOpts('t2_funding', hoverEnabled, params.hoveredButtonId),
       }
     );
-    drawCenterZeroNeedleDial(ctx, fundInner, {
-      title: 'OI-WEIGHTED FUNDING',
-      value: fundAnn,
-      maxAbs: 45,
-      valueText: formatPct(fundAnn, 1),
-      subText:
-        fundAnn > 25
-          ? 'OVERHEATED (>+25% CROWDED)'
-          : fundAnn < 0
-            ? 'SHORTS PAYING · >+25% CROWDED'
-            : 'HEALTHY · >+25% CROWDED',
-      leftTag: 'SHORT PAY',
-      rightTag: 'LONG PAY',
-      positiveColor: THEME.ALERT_RED_TEXT,
-      negativeColor: THEME.TEXT_PRIMARY,
-      thresholdValue: 25,
-      thresholdColor: THEME.ALERT_RED_STROKE,
-      sparkline: derivatives.fundingHistory30d.map((p) => p.fundingAnnPct),
-      flagText: derivatives.crowdedLeverageFlag
-        ? 'CROWDED LEVERAGE (>+25%)'
-        : fundAnn < 0
-          ? 'NEGATIVE FUNDING ZONE'
-          : undefined,
-      flagTone: derivatives.crowdedLeverageFlag ? 'red' : 'green',
-    });
 
-    // Card (2) Top-Right: Aggregated Open Interest / BTC Market Cap
+    const fundHdrH = 24;
+    this.drawInstrumentReadoutRow(
+      ctx,
+      { x: fundInner.x, y: fundInner.y, width: fundInner.width, height: fundHdrH },
+      formatPct(fundAnn, 1),
+      fundVerdict,
+      fundCol
+    );
+
+    const fundRailY = fundInner.y + fundHdrH + 2;
+    const fundRailH = Math.min(64, Math.max(52, Math.floor(fundInner.height * 0.28)));
+    drawSegmentedZoneRail(
+      ctx,
+      { x: fundInner.x, y: fundRailY, width: fundInner.width, height: fundRailH },
+      {
+        value: fundAnn,
+        minVal: -40,
+        maxVal: 60,
+        origin: 0,
+        zones: [
+          { from: -40, to: 0, color: THEME.ACCENT_CYAN, label: 'FLUSH' },
+          { from: 0, to: 15, color: THEME.TEXT_PRIMARY, label: 'HEALTHY' },
+          { from: 15, to: 25, color: THEME.ACCENT_AMBER_HI, label: 'WARM' },
+          { from: 25, to: 60, color: THEME.ALERT_RED_TEXT, label: 'CROWDED', hatched: true },
+        ],
+        ticks: [
+          { val: -40, label: '-40%' },
+          { val: -15, label: '-15%' },
+          { val: 0, label: '0%', emphasis: true },
+          { val: 15, label: '+15%' },
+          { val: 25, label: '+25%', emphasis: true },
+          { val: 50, label: '+50%' },
+        ],
+        pips: derivatives.venues.slice(0, 5).map((v) => ({
+          label: v.venue.slice(0, 3),
+          value: v.fundingAnnPct,
+          color:
+            v.fundingAnnPct > 25
+              ? THEME.ALERT_RED_TEXT
+              : v.fundingAnnPct < 0
+                ? THEME.ACCENT_CYAN
+                : THEME.ACCENT_AMBER_HI,
+        })),
+      }
+    );
+
+    const fundScopeY = fundRailY + fundRailH + 5;
+    const fundScopeH = Math.max(54, fundInner.y + fundInner.height - fundScopeY);
+    const fundHistVals = derivatives.fundingHistory30d.map((p) => p.fundingAnnPct);
+    const fundMinScope = Math.min(-10, ...fundHistVals, fundAnn);
+    const fundMaxScope = Math.max(32, ...fundHistVals, fundAnn);
+    drawZonedSparkline(
+      ctx,
+      { x: fundInner.x, y: fundScopeY, width: fundInner.width, height: fundScopeH },
+      {
+        values: fundHistVals,
+        color: fundCol,
+        labelLeft: '30D OI-WT FUNDING',
+        labelRight: `${derivatives.venues.length} VENUES`,
+        minVal: fundMinScope,
+        maxVal: fundMaxScope,
+        bands: [
+          { from: fundMinScope, to: 0, fill: 'rgba(76, 238, 255, 0.12)' },
+          { from: 25, to: fundMaxScope, fill: 'rgba(255, 62, 48, 0.14)' },
+        ],
+        refLines: [
+          { val: 25, label: '+25%', color: THEME.ALERT_RED_TEXT },
+          { val: 0, label: '0%', color: THEME.ACCENT_CYAN },
+        ],
+      }
+    );
+
+    // Card (2) Top-Right: Calibrated Leverage Meter + 5-Venue Stacked OI Bar + Zoned 30D OI Scope
     const oiRatio = safeNum(derivatives.oiToMcapPct, 0);
     const oiDd = derivatives.oiDrawdown30dPct;
     const isOiWipeout = oiDd !== null && oiDd <= -15;
     const venueSubsetLabel =
       derivatives.venues.length > 0 ? `${derivatives.venues.length}-VENUE SUBSET` : 'PERP SUBSET';
+    const oiCol = isOiWipeout
+      ? THEME.ACCENT_CYAN
+      : oiRatio > 1.6
+        ? THEME.ALERT_RED_TEXT
+        : oiRatio > 1.2
+          ? THEME.ACCENT_AMBER_HI
+          : oiRatio < 0.6
+            ? THEME.ACCENT_CYAN
+            : THEME.TEXT_PRIMARY;
     const oiInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX + cardW + gap, y: rect.y, width: rightW - cardW - gap, height: cardH },
@@ -993,49 +1068,104 @@ export class BtcPanelsRenderer {
         subtitle: venueSubsetLabel,
         badgeText: isOiWipeout ? '★ OI WIPEOUT' : derivFresh.text,
         badgeTone: isOiWipeout ? 'live' : derivFresh.tone,
-        accentColor: isOiWipeout ? THEME.TEXT_PRIMARY : oiRatio > 3.5 ? THEME.ACCENT_AMBER : THEME.ACCENT_CYAN,
+        accentColor: oiCol,
         timeSec,
         ...this.helpOpts('t2_oi_mcap', hoverEnabled, params.hoveredButtonId),
       }
     );
 
-    const oiGaugeH = Math.floor(oiInner.height * 0.64);
-    drawAvionicsArcGauge(
+    const oiHdrH = 24;
+    const oiDeltaStr =
+      derivatives.oiChange7dPct !== null ? `7D ${formatPct(derivatives.oiChange7dPct, 1)}` : venueSubsetLabel;
+    this.drawInstrumentReadoutRow(
       ctx,
-      { x: oiInner.x, y: oiInner.y, width: oiInner.width, height: oiGaugeH },
+      { x: oiInner.x, y: oiInner.y, width: oiInner.width, height: oiHdrH },
+      `${oiRatio.toFixed(2)}%`,
+      `${formatUsdCompact(derivatives.aggregatedOiUsd)} · ${oiDeltaStr}`,
+      oiCol
+    );
+
+    const oiRailY = oiInner.y + oiHdrH + 2;
+    const oiRailH = Math.min(50, Math.max(44, Math.floor(oiInner.height * 0.22)));
+    drawSegmentedZoneRail(
+      ctx,
+      { x: oiInner.x, y: oiRailY, width: oiInner.width, height: oiRailH },
       {
-        label: derivatives.venues.length > 0 ? `${derivatives.venues.length}-VENUE OI / MCAP` : 'OI / MCAP RATIO',
-        valueText: `${oiRatio.toFixed(2)}%`,
-        subText: `AGG ${formatUsdCompact(derivatives.aggregatedOiUsd)} · 7D ${
-          derivatives.oiChange7dPct !== null ? formatPct(derivatives.oiChange7dPct, 1) : '--'
-        }`,
-        subColor: isOiWipeout ? THEME.TEXT_PRIMARY : oiRatio > 3.5 ? THEME.ACCENT_AMBER_HI : THEME.TEXT_SECONDARY,
-        normalized: clamp01(oiRatio / 5.5),
-        accentColor: isOiWipeout ? THEME.TEXT_PRIMARY : oiRatio > 3.5 ? THEME.ACCENT_AMBER : THEME.ACCENT_CYAN,
+        value: oiRatio,
+        minVal: 0.2,
+        maxVal: 2.0,
         zones: [
-          { from: 0, to: 0.35, color: 'rgba(68, 255, 119, 0.40)' },
-          { from: 0.35, to: 0.68, color: 'rgba(255, 176, 0, 0.45)' },
-          { from: 0.68, to: 1.0, color: 'rgba(255, 74, 56, 0.55)' },
+          { from: 0.2, to: 0.6, color: THEME.ACCENT_CYAN, label: 'WASHED' },
+          { from: 0.6, to: 1.2, color: THEME.TEXT_PRIMARY, label: 'NORMAL' },
+          { from: 1.2, to: 1.6, color: THEME.ACCENT_AMBER_HI, label: 'ELEV' },
+          { from: 1.6, to: 2.0, color: THEME.ALERT_RED_TEXT, label: 'FROTHY', hatched: true },
+        ],
+        ticks: [
+          { val: 0.2, label: '0.2%' },
+          { val: 0.6, label: '0.6%' },
+          { val: 1.2, label: '1.2%', emphasis: true },
+          { val: 1.6, label: '1.6%', emphasis: true },
+          { val: 2.0, label: '2.0%' },
         ],
       }
     );
 
-    const oiSparkY = oiInner.y + oiGaugeH + 4;
-    const oiSparkH = Math.max(38, oiInner.height - oiGaugeH - 4);
-    drawSparklinePlot(
+    const stackY = oiRailY + oiRailH + 4;
+    const stackH = Math.min(44, Math.max(36, Math.floor(oiInner.height * 0.18)));
+    drawProportionalVenueStack(
       ctx,
-      { x: oiInner.x, y: oiSparkY, width: oiInner.width, height: oiSparkH },
-      derivatives.oiHistory30d.map((p) => p.oiUsd / 1e9),
+      { x: oiInner.x, y: stackY, width: oiInner.width, height: stackH },
+      derivatives.venues.map((v) => ({ label: v.venue.slice(0, 3), oiUsd: v.oiUsd }))
+    );
+
+    const oiScopeY = stackY + stackH + 4;
+    const oiScopeH = Math.max(48, oiInner.y + oiInner.height - oiScopeY);
+    const oiHistB = derivatives.oiHistory30d.map((p) => p.oiUsd / 1e9);
+    const oiPeakB = oiHistB.length > 0 ? Math.max(...oiHistB) : 0;
+    const wipeoutLineB = oiPeakB > 0 ? oiPeakB * 0.85 : 0;
+    const oiMinScope = oiPeakB > 0 ? Math.min(wipeoutLineB * 0.92, ...oiHistB) : undefined;
+    drawZonedSparkline(
+      ctx,
+      { x: oiInner.x, y: oiScopeY, width: oiInner.width, height: oiScopeH },
       {
-        color: isOiWipeout ? THEME.TEXT_PRIMARY : THEME.ACCENT_CYAN,
-        labelLeft: '30D AGG OI ($B)',
-        labelRight: oiDd !== null ? `30D DD ${formatPct(oiDd, 1, false)}` : formatUsdCompact(derivatives.aggregatedOiUsd),
+        values: oiHistB,
+        color: isOiWipeout ? THEME.ACCENT_CYAN : THEME.TEXT_PRIMARY,
+        labelLeft: '30D OI ($B)',
+        labelRight: oiDd !== null ? `PEAK DD ${formatPct(oiDd, 1, false)}` : formatUsdCompact(derivatives.aggregatedOiUsd),
+        rightColor: isOiWipeout ? THEME.ACCENT_CYAN : THEME.TEXT_SECONDARY,
+        minVal: oiMinScope,
+        bands:
+          wipeoutLineB > 0 && oiMinScope !== undefined
+            ? [{ from: oiMinScope, to: wipeoutLineB, fill: 'rgba(76, 238, 255, 0.14)' }]
+            : undefined,
+        refLines:
+          wipeoutLineB > 0
+            ? [{ val: wipeoutLineB, label: '-15% FLUSH', color: THEME.ACCENT_CYAN }]
+            : undefined,
       }
     );
 
-    // Card (3) Bottom-Left: Deribit 25-Delta Put-Call Skew
+    // Card (3) Bottom-Left: LIVE 30D VOLATILITY SMILE + CALIBRATED SKEW SPECTRUM BAR
     const skewVal = derivatives.deribitSkew25d;
     const skewSafe = safeNum(skewVal, 0);
+    const skewCol =
+      skewSafe >= 12
+        ? THEME.ALERT_RED_TEXT
+        : skewSafe >= 5
+          ? THEME.ACCENT_AMBER_HI
+          : skewSafe <= -5
+            ? THEME.ACCENT_CYAN
+            : THEME.TEXT_PRIMARY;
+    const skewVerdict =
+      skewVal === null
+        ? 'SYNCING CHAIN'
+        : skewSafe >= 12
+          ? 'PUT PANIC'
+          : skewSafe >= 5
+            ? 'PUT HEDGED'
+            : skewSafe <= -5
+              ? 'CALL FOMO'
+              : 'BALANCED';
     const skewInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX, y: rect.y + cardH + gap, width: cardW, height: rect.height - cardH - gap },
@@ -1047,42 +1177,73 @@ export class BtcPanelsRenderer {
             : '30D PUT − CALL IV',
         badgeText: derivFresh.text,
         badgeTone: derivFresh.tone,
-        accentColor: skewSafe >= 6 ? THEME.ACCENT_AMBER : skewSafe <= -4 ? THEME.ACCENT_CYAN : THEME.TEXT_PRIMARY,
+        accentColor: skewCol,
         timeSec,
         ...this.helpOpts('t2_skew25d', hoverEnabled, params.hoveredButtonId),
       }
     );
-    drawCenterZeroNeedleDial(ctx, skewInner, {
-      title: '25Δ PUT-CALL SKEW',
-      value: skewSafe,
-      maxAbs: 22,
-      valueText: skewVal !== null ? `${skewVal >= 0 ? '+' : ''}${skewVal.toFixed(1)}v` : '--',
-      subText:
-        skewVal === null
-          ? 'AWAITING DERIBIT CHAIN'
-          : skewVal >= 6
-            ? 'PUT HEDGING DEMAND (FEAR)'
-            : skewVal <= -4
-              ? 'CALL UPSIDE CHASING (GREED)'
-              : 'BALANCED OPTIONS SURFACE',
-      leftTag: 'CALL BID',
-      rightTag: 'PUT FEAR',
-      positiveColor: THEME.ACCENT_AMBER_HI,
-      negativeColor: THEME.ACCENT_CYAN,
-      thresholdValue: 8,
-      thresholdColor: THEME.ALERT_RED_STROKE,
-      flagText:
-        derivatives.dvolIndex !== null
-          ? `DVOL 30D: ${derivatives.dvolIndex.toFixed(1)}%`
-          : undefined,
-      flagTone: 'cyan',
-    });
 
-    // Card (4) Bottom-Right: Deribit IV Term Structure (7D IV vs 30D IV)
+    const smileH = Math.max(82, Math.floor(skewInner.height * 0.56));
+    const smile = derivatives.volSmile30d;
+    drawVolSmileChart(
+      ctx,
+      { x: skewInner.x, y: skewInner.y, width: skewInner.width, height: smileH },
+      {
+        call10dIv: smile?.call10dIv ?? null,
+        call25dIv: smile?.call25dIv ?? null,
+        atmIv: smile?.atmIv ?? derivatives.deribitIv30d ?? derivatives.dvolIndex,
+        put25dIv: smile?.put25dIv ?? null,
+        put10dIv: smile?.put10dIv ?? null,
+        skew25d: skewVal,
+        timeSec,
+      }
+    );
+
+    const skewMidY = skewInner.y + smileH + 4;
+    const skewHdrH = 20;
+    this.drawInstrumentReadoutRow(
+      ctx,
+      { x: skewInner.x, y: skewMidY, width: skewInner.width, height: skewHdrH },
+      skewVerdict,
+      derivatives.dvolIndex !== null ? `DVOL ${derivatives.dvolIndex.toFixed(1)}%` : '30D SKEW',
+      skewCol,
+      THEME.ACCENT_CYAN
+    );
+
+    const skewRailY = skewMidY + skewHdrH + 2;
+    const skewRailH = Math.max(42, skewInner.y + skewInner.height - skewRailY);
+    const narrowSkew = skewInner.width < 310;
+    drawSegmentedZoneRail(
+      ctx,
+      { x: skewInner.x, y: skewRailY, width: skewInner.width, height: skewRailH },
+      {
+        value: skewVal,
+        minVal: -15,
+        maxVal: 25,
+        origin: 0,
+        zones: [
+          { from: -15, to: -5, color: THEME.ACCENT_CYAN, label: narrowSkew ? 'FOMO' : 'CALL FOMO' },
+          { from: -5, to: 5, color: THEME.TEXT_PRIMARY, label: narrowSkew ? 'BAL' : 'BALANCED' },
+          { from: 5, to: 12, color: THEME.ACCENT_AMBER_HI, label: narrowSkew ? 'HEDGE' : 'HEDGED' },
+          { from: 12, to: 25, color: THEME.ALERT_RED_TEXT, label: narrowSkew ? 'PANIC' : 'PUT PANIC', hatched: true },
+        ],
+        ticks: [
+          { val: -15, label: '-15' },
+          { val: -5, label: '-5' },
+          { val: 0, label: '0', emphasis: true },
+          { val: 5, label: '+5' },
+          { val: 12, label: '+12', emphasis: true },
+          { val: 25, label: '+25v' },
+        ],
+      }
+    );
+
+    // Card (4) Bottom-Right: LIVE MULTI-EXPIRY IV TERM CURVE (7D->90D) + SPREAD SPECTRUM
     const iv7 = derivatives.deribitIv7d;
     const iv30 = derivatives.deribitIv30d ?? derivatives.dvolIndex;
     const spread = derivatives.ivTermSpreadPct ?? (iv7 !== null && iv30 !== null ? iv7 - iv30 : 0);
     const isBack = spread > 0.5;
+    const ivCol = isBack ? THEME.ACCENT_CYAN : spread < -2 ? THEME.TEXT_PRIMARY : THEME.ACCENT_AMBER_HI;
     const ivInner = drawNostromoPanelFrame(
       ctx,
       {
@@ -1093,45 +1254,61 @@ export class BtcPanelsRenderer {
       },
       {
         title: 'DERIBIT IV TERM',
-        subtitle: '7D NEEDLE · 30D BUG',
+        subtitle: '7D → 90D ATM CURVE',
         badgeText: isBack ? '★ BACKWARDATION' : derivFresh.text,
         badgeTone: isBack ? 'live' : derivFresh.tone,
-        accentColor: isBack ? THEME.TEXT_PRIMARY : THEME.ACCENT_CYAN,
+        accentColor: ivCol,
         timeSec,
         ...this.helpOpts('t2_iv_term', hoverEnabled, params.hoveredButtonId),
       }
     );
 
-    const ivDialH = Math.max(100, ivInner.height - 26);
-    drawDualBugVolatilityDial(
+    const curveH = Math.max(82, Math.floor(ivInner.height * 0.56));
+    drawIvTermCurveChart(
       ctx,
-      { x: ivInner.x, y: ivInner.y, width: ivInner.width, height: ivDialH },
+      { x: ivInner.x, y: ivInner.y, width: ivInner.width, height: curveH },
       {
-        title: '7D vs 30D ATM IV',
-        primaryPct: safeNum(iv7, metrics.volatility.vol30dPct),
-        referencePct: safeNum(iv30, metrics.volatility.vol90dPct),
-        valueText: iv7 !== null ? `7D ${iv7.toFixed(1)}%` : `${Math.round(metrics.volatility.vol30dPct)}%`,
-        subText: `30D ${iv30 !== null ? iv30.toFixed(1) : '--'}% · Δ ${spread >= 0 ? '+' : ''}${spread.toFixed(1)}v`,
-        subColor: isBack ? THEME.TEXT_PRIMARY : THEME.ACCENT_CYAN,
-        sparkline: metrics.volatility.volHistory90d,
-        maxScale: 120,
+        curve: derivatives.ivTermCurve ?? [],
+        iv7d: iv7,
+        iv30d: iv30,
+        spreadPct: derivatives.ivTermSpreadPct,
+        timeSec,
       }
     );
 
-    // Bottom Regime Pill inside IV Term card
-    const pillY = ivInner.y + ivInner.height - 22;
-    const compactIv = ivInner.width < 325;
-    this.drawStatusStripBar(
+    const ivMidY = ivInner.y + curveH + 4;
+    const ivHdrH = 20;
+    this.drawInstrumentReadoutRow(
       ctx,
-      { x: ivInner.x + 2, y: pillY, width: ivInner.width - 4, height: 20 },
-      isBack
-        ? compactIv
-          ? '★ BACKWARDATION · FLUSH ZONE'
-          : '★ BACKWARDATION (7D > 30D) · FLUSH ZONE'
-        : compactIv
-          ? 'CONTANGO (30D ≥ 7D) · NORMAL'
-          : 'CONTANGO CURVE (30D ≥ 7D) · NORMAL TERM',
-      isBack ? 'green' : 'cyan'
+      { x: ivInner.x, y: ivMidY, width: ivInner.width, height: ivHdrH },
+      `Δ ${spread >= 0 ? '+' : ''}${spread.toFixed(1)}v`,
+      isBack ? 'BACKWARDATION · FLUSH' : 'NORMAL CONTANGO',
+      ivCol
+    );
+
+    const ivRailY = ivMidY + ivHdrH + 2;
+    const ivRailH = Math.max(42, ivInner.y + ivInner.height - ivRailY);
+    drawSegmentedZoneRail(
+      ctx,
+      { x: ivInner.x, y: ivRailY, width: ivInner.width, height: ivRailH },
+      {
+        value: spread,
+        minVal: -15,
+        maxVal: 15,
+        origin: 0,
+        zones: [
+          { from: -15, to: -2, color: THEME.TEXT_PRIMARY, label: 'CONTANGO' },
+          { from: -2, to: 1, color: THEME.ACCENT_AMBER_HI, label: 'FLAT' },
+          { from: 1, to: 15, color: THEME.ACCENT_CYAN, label: 'BACKWARD' },
+        ],
+        ticks: [
+          { val: -15, label: '-15' },
+          { val: -5, label: '-5' },
+          { val: 0, label: '0v', emphasis: true },
+          { val: 5, label: '+5' },
+          { val: 15, label: '+15v' },
+        ],
+      }
     );
   }
 
@@ -1330,25 +1507,67 @@ export class BtcPanelsRenderer {
         ...this.helpOpts('t3_mvrv', hoverEnabled, params.hoveredButtonId),
       }
     );
-    drawAvionicsArcGauge(ctx, mvrvInner, {
-      label: `${mvrvSourceShort} · ${mvrv.zone}`,
-      valueText: `${mvrvVal.toFixed(2)}x`,
-      subText:
-        mvrvVal < 1.0
-          ? 'DEEP VAL (<1x · >3x TOP)'
-          : mvrvVal > 3.0
-            ? 'CYCLE TOP (<1x · >3x)'
-            : '<1 VAL · >3 TOP',
-      subColor: mvrvCol,
-      normalized: clamp01((mvrvVal - 0.5) / 3.3),
-      accentColor: mvrvCol,
-      zones: [
-        { from: 0, to: 0.16, color: 'rgba(76, 238, 255, 0.55)' },
-        { from: 0.16, to: 0.52, color: 'rgba(68, 255, 119, 0.40)' },
-        { from: 0.52, to: 0.76, color: 'rgba(255, 176, 0, 0.45)' },
-        { from: 0.76, to: 1.0, color: 'rgba(255, 74, 56, 0.60)' },
-      ],
-    });
+    // Segmented Cycle Valuation Thermometer (0.5x -> 4.0x) + Zoned 1Y MVRV Oscilloscope
+    const mvrvHdrH = 22;
+    this.drawInstrumentReadoutRow(
+      ctx,
+      { x: mvrvInner.x, y: mvrvInner.y, width: mvrvInner.width, height: mvrvHdrH },
+      `${mvrvVal.toFixed(2)}x`,
+      mvrvInner.width < 235 ? mvrvSourceShort : `${mvrvSourceShort} · ${mvrv.zone}`,
+      mvrvCol
+    );
+    const mvrvRailY = mvrvInner.y + mvrvHdrH + 2;
+    const mvrvRailH = Math.min(46, Math.max(40, Math.floor(mvrvInner.height * 0.34)));
+    drawSegmentedZoneRail(
+      ctx,
+      { x: mvrvInner.x, y: mvrvRailY, width: mvrvInner.width, height: mvrvRailH },
+      {
+        value: mvrvVal,
+        minVal: 0.5,
+        maxVal: 4.0,
+        zones: [
+          { from: 0.5, to: 1.0, color: THEME.ACCENT_CYAN, label: 'VAL' },
+          { from: 1.0, to: 2.4, color: THEME.TEXT_PRIMARY, label: 'BULL' },
+          { from: 2.4, to: 3.0, color: THEME.ACCENT_AMBER_HI, label: 'HOT' },
+          { from: 3.0, to: 4.0, color: THEME.ALERT_RED_TEXT, label: 'TOP', hatched: true },
+        ],
+        ticks: [
+          { val: 0.5, label: '0.5' },
+          { val: 1.0, label: '1.0', emphasis: true },
+          { val: 1.5, label: '1.5' },
+          { val: 2.4, label: '2.4' },
+          { val: 3.0, label: '3.0', emphasis: true },
+          { val: 4.0, label: '4.0x' },
+        ],
+      }
+    );
+
+    const mvrvSparkY = mvrvRailY + mvrvRailH + 3;
+    const mvrvSparkH = Math.max(32, mvrvInner.y + mvrvInner.height - mvrvSparkY);
+    const mvrvHistPts = (mvrv.history1y && mvrv.history1y.length >= 2 ? mvrv.history1y : mvrv.history).map(
+      (p) => p.value
+    );
+    const mvrvMinSp = Math.min(0.75, ...mvrvHistPts, mvrvVal);
+    const mvrvMaxSp = Math.max(3.2, ...mvrvHistPts, mvrvVal);
+    drawZonedSparkline(
+      ctx,
+      { x: mvrvInner.x, y: mvrvSparkY, width: mvrvInner.width, height: mvrvSparkH },
+      {
+        values: mvrvHistPts,
+        color: mvrvCol,
+        labelLeft: '1Y MVRV',
+        minVal: mvrvMinSp,
+        maxVal: mvrvMaxSp,
+        bands: [
+          { from: mvrvMinSp, to: 1.0, fill: 'rgba(76, 238, 255, 0.14)' },
+          { from: 3.0, to: mvrvMaxSp, fill: 'rgba(255, 62, 48, 0.14)' },
+        ],
+        refLines: [
+          { val: 3.0, label: '3.0', color: THEME.ALERT_RED_TEXT },
+          { val: 1.0, label: '1.0', color: THEME.ACCENT_CYAN },
+        ],
+      }
+    );
 
     const lth = onchainFlows.lthNetPosition30d;
     const lthDate = lth.asOfDate || lth.asOfDateStr;
@@ -1363,6 +1582,12 @@ export class BtcPanelsRenderer {
         }
       : formatFreshnessBadge('DAILY', lthDate, onchainFlows.lastUpdatedMs);
     const lthBtc = lth.btcChange30d;
+    const lthCol =
+      lth.stance === 'ACCUMULATING'
+        ? THEME.TEXT_PRIMARY
+        : lth.stance === 'DISTRIBUTING'
+          ? THEME.ALERT_RED_TEXT
+          : THEME.ACCENT_AMBER_HI;
     const lthInner = drawNostromoPanelFrame(
       ctx,
       { x: rightX + gHalfW + gap, y: rect.y, width: rightW - gHalfW - gap, height: gaugesH },
@@ -1371,12 +1596,7 @@ export class BtcPanelsRenderer {
         subtitle: lth.isProxy ? 'LTH PROXY' : '>155D COHORT',
         badgeText: lthFresh.text,
         badgeTone: lthFresh.tone,
-        accentColor:
-          lth.stance === 'ACCUMULATING'
-            ? THEME.TEXT_PRIMARY
-            : lth.stance === 'DISTRIBUTING'
-              ? THEME.ACCENT_AMBER
-              : THEME.TEXT_SECONDARY,
+        accentColor: lthCol,
         timeSec,
         ...this.helpOpts('t3_lth_net', hoverEnabled, params.hoveredButtonId),
       }
@@ -1387,17 +1607,61 @@ export class BtcPanelsRenderer {
         : Math.abs(lthBtc) >= 1000
           ? `${lthBtc >= 0 ? '+' : ''}${Math.round(lthBtc / 1000)}K BTC`
           : formatBtcAmount(lthBtc, true);
-    drawCenterZeroNeedleDial(ctx, lthInner, {
-      title: lth.isProxy ? 'LTH PROXY · 30D Δ' : 'LTH 30D CHANGE',
-      value: safeNum(lthBtc, 0),
-      maxAbs: 250_000,
-      valueText: lthCompactText,
-      subText: lth.stance,
-      leftTag: 'DISTRIB',
-      rightTag: 'ACCUM',
-      positiveColor: THEME.TEXT_PRIMARY,
-      negativeColor: THEME.ACCENT_AMBER_HI,
-    });
+    const lthHdrH = 22;
+    this.drawInstrumentReadoutRow(
+      ctx,
+      { x: lthInner.x, y: lthInner.y, width: lthInner.width, height: lthHdrH },
+      lthCompactText,
+      lthInner.width < 235
+        ? lth.isProxy
+          ? 'LTH PROXY'
+          : lth.stance
+        : lth.isProxy
+          ? `PROXY · ${lth.stance}`
+          : lth.stance,
+      lthCol
+    );
+
+    const lthRailY = lthInner.y + lthHdrH + 2;
+    const lthRailH = Math.min(46, Math.max(40, Math.floor(lthInner.height * 0.34)));
+    drawSegmentedZoneRail(
+      ctx,
+      { x: lthInner.x, y: lthRailY, width: lthInner.width, height: lthRailH },
+      {
+        value: lthBtc,
+        minVal: -300_000,
+        maxVal: 300_000,
+        origin: 0,
+        zones: [
+          { from: -300_000, to: -15_000, color: THEME.ALERT_RED_TEXT, label: 'DISTRIB' },
+          { from: -15_000, to: 15_000, color: THEME.ACCENT_AMBER_HI },
+          { from: 15_000, to: 300_000, color: THEME.TEXT_PRIMARY, label: 'ACCUM' },
+        ],
+        ticks: [
+          { val: -300_000, label: '-300K' },
+          { val: -100_000, label: '-100K' },
+          { val: 0, label: '0', emphasis: true },
+          { val: 100_000, label: '+100K' },
+          { val: 300_000, label: '+300K' },
+        ],
+      }
+    );
+
+    const lthHistY = lthRailY + lthRailH + 3;
+    const lthHistH = Math.max(32, lthInner.y + lthInner.height - lthHistY);
+    const lthHistVals = (lth.history90d && lth.history90d.length >= 2 ? lth.history90d : lth.history).map(
+      (p) => p.value
+    );
+    drawSignedHistogram(
+      ctx,
+      { x: lthInner.x, y: lthHistY, width: lthInner.width, height: lthHistH },
+      {
+        values: lthHistVals,
+        labelLeft: '90D NET FLOWS',
+        positiveColor: THEME.TEXT_PRIMARY,
+        negativeColor: THEME.ALERT_RED_TEXT,
+      }
+    );
 
     // Bottom-Right of Top Row: Miner Hash Ribbons (30D vs 60D from mempool.space)
     const hashStatusCol =
@@ -1461,12 +1725,23 @@ export class BtcPanelsRenderer {
       bullishFlag: etf.bullishAbsorptionFlag,
     });
 
-    // Card (2) Bottom-Center: Coinbase vs Offshore Spot Premium %
+    // Card (2) Bottom-Center: Zero-Centered US Bid-Pressure Chamber + Direct Live Venue Price Comparison
     const cb = onchainFlows.coinbasePremium;
     const cbFresh = formatFreshnessBadge('LIVE_WS', metrics.asOfDateStr, cb.lastUpdatedMs, {
       isLive: cb.isLive,
     });
     const cbVal = cb.premiumPct;
+    const cbSafe = safeNum(cbVal, 0);
+    const cbCol = cb.institutionalBuyFlag
+      ? THEME.TEXT_PRIMARY
+      : cbSafe < -0.05
+        ? THEME.ALERT_RED_TEXT
+        : THEME.ACCENT_AMBER_HI;
+    const cbVerdict = cb.institutionalBuyFlag
+      ? 'US INSTO BUYING'
+      : cbSafe < -0.05
+        ? 'US SELL DISCOUNT'
+        : 'NEUTRAL SPOT';
     const cbInner = drawNostromoPanelFrame(
       ctx,
       { x: rect.x + col1W + gap, y: botY, width: col2W, height: botH },
@@ -1475,44 +1750,115 @@ export class BtcPanelsRenderer {
         subtitle: `vs ${cb.offshoreVenueLabel || 'OFFSHORE'}`,
         badgeText: cb.institutionalBuyFlag ? '★ US BID' : cbFresh.text,
         badgeTone: cb.institutionalBuyFlag ? 'live' : cbFresh.tone,
-        accentColor: cb.institutionalBuyFlag
-          ? THEME.TEXT_PRIMARY
-          : safeNum(cbVal, 0) < -0.05
-            ? THEME.ALERT_RED_STROKE
-            : THEME.ACCENT_CYAN,
+        accentColor: cbCol,
         timeSec,
         ...this.helpOpts('t3_coinbase_prem', hoverEnabled, params.hoveredButtonId),
       }
     );
-    drawCenterZeroNeedleDial(ctx, cbInner, {
-      title: 'US vs OFFSHORE SPOT',
-      value: safeNum(cbVal, 0),
-      maxAbs: 0.2,
-      valueText: cbVal !== null ? formatPct(cbVal, 3) : '--',
-      subText:
-        cb.coinbasePrice && cb.offshorePrice
-          ? `CB ${formatUsd(cb.coinbasePrice, 0)} · OFF ${formatUsd(cb.offshorePrice, 0)}`
-          : 'SYNCHRONIZING VENUES',
-      leftTag: 'DISCOUNT',
-      rightTag: 'US PREM',
-      positiveColor: THEME.TEXT_PRIMARY,
-      negativeColor: THEME.ALERT_RED_TEXT,
-      thresholdValue: 0.05,
-      thresholdColor: THEME.TEXT_PRIMARY,
-      sparkline: cb.history.map((h) => h.premiumPct),
-      flagText: cb.institutionalBuyFlag
-        ? 'US INSTITUTIONAL BUYING (>+0.05%)'
-        : safeNum(cbVal, 0) < -0.05
-          ? 'US SPOT SELLING DISCOUNT'
-          : undefined,
-      flagTone: cb.institutionalBuyFlag ? 'green' : 'red',
-    });
 
-    // Card (3) Bottom-Right: 30D Total Stablecoin Market Cap Change (Dry Powder Wedge + 90D Sparkline)
+    const cbHdrH = 24;
+    this.drawInstrumentReadoutRow(
+      ctx,
+      { x: cbInner.x, y: cbInner.y, width: cbInner.width, height: cbHdrH },
+      cbVal !== null ? formatPct(cbVal, 3) : '--',
+      cbVerdict,
+      cbCol
+    );
+
+    const cbRailY = cbInner.y + cbHdrH + 3;
+    const cbRailH = Math.min(54, Math.max(46, Math.floor(cbInner.height * 0.27)));
+    drawSegmentedZoneRail(
+      ctx,
+      { x: cbInner.x, y: cbRailY, width: cbInner.width, height: cbRailH },
+      {
+        value: cbVal,
+        minVal: -0.25,
+        maxVal: 0.25,
+        origin: 0,
+        zones: [
+          { from: -0.25, to: -0.05, color: THEME.ALERT_RED_TEXT, label: 'US SELL' },
+          { from: -0.05, to: 0.05, color: THEME.ACCENT_AMBER_HI, label: 'NEUT' },
+          { from: 0.05, to: 0.25, color: THEME.TEXT_PRIMARY, label: 'US INSTO BUY' },
+        ],
+        ticks: [
+          { val: -0.25, label: '-0.25%' },
+          { val: -0.1, label: '-0.10%' },
+          { val: -0.05, label: '-.05', emphasis: true },
+          { val: 0, label: '0%', emphasis: true },
+          { val: 0.05, label: '+.05', emphasis: true },
+          { val: 0.1, label: '+0.10%' },
+          { val: 0.25, label: '+0.25%' },
+        ],
+      }
+    );
+
+    // Direct Live Venue Price Comparison Strip (COINBASE vs OFFSHORE & exact dollar delta!)
+    const cmpY = cbRailY + cbRailH + 5;
+    const cmpH = 38;
+    const dollarDiff =
+      cb.coinbasePrice !== null && cb.offshorePrice !== null
+        ? cb.coinbasePrice - cb.offshorePrice
+        : null;
+    this.drawMiniTripleMetricStrip(ctx, { x: cbInner.x, y: cmpY, width: cbInner.width, height: cmpH }, [
+      {
+        label: 'COINBASE',
+        value: cb.coinbasePrice !== null ? formatUsd(cb.coinbasePrice, 0) : '--',
+        accent: THEME.TEXT_BRIGHT,
+      },
+      {
+        label: 'OFFSHORE (3V)',
+        value: cb.offshorePrice !== null ? formatUsd(cb.offshorePrice, 0) : '--',
+        accent: THEME.ACCENT_CYAN,
+      },
+      {
+        label: 'SPREAD Δ',
+        value:
+          dollarDiff !== null
+            ? `${dollarDiff >= 0 ? '+' : '-'}$${Math.abs(Math.round(dollarDiff))}`
+            : '--',
+        accent: cbCol,
+      },
+    ]);
+
+    const cbSparkY = cmpY + cmpH + 5;
+    const cbSparkH = cbInner.y + cbInner.height - cbSparkY;
+    if (cbSparkH >= 36) {
+      const cbHist = cb.history.map((h) => h.premiumPct);
+      const cbMinS = Math.min(-0.12, ...cbHist, cbSafe);
+      const cbMaxS = Math.max(0.12, ...cbHist, cbSafe);
+      drawZonedSparkline(
+        ctx,
+        { x: cbInner.x, y: cbSparkY, width: cbInner.width, height: cbSparkH },
+        {
+          values: cbHist.length >= 2 ? cbHist : [cbSafe, cbSafe],
+          color: cbCol,
+          labelLeft: 'SESSION PREMIUM %',
+          minVal: cbMinS,
+          maxVal: cbMaxS,
+          bands: [
+            { from: 0.05, to: cbMaxS, fill: 'rgba(68, 255, 119, 0.13)' },
+            { from: cbMinS, to: -0.05, fill: 'rgba(255, 62, 48, 0.13)' },
+          ],
+          refLines: [
+            { val: 0.05, label: '+.05%', color: THEME.TEXT_PRIMARY },
+            { val: 0, label: '0%', color: THEME.TEXT_MUTED },
+            { val: -0.05, label: '-.05%', color: THEME.ALERT_RED_TEXT },
+          ],
+          sessionTrackingCue: cbHist.length < 3 ? '● LIVE SESSION TRACKING' : undefined,
+        }
+      );
+    }
+
+    // Card (3) Bottom-Right: Lunar-Lander Tank + Calibrated 30D Flow Scale (-$10B -> +$15B) + 90D MCap
     const stb = onchainFlows.stablecoins;
     const stbFresh = formatFreshnessBadge(stb.cadence, stb.asOfDateStr, stb.lastUpdatedMs, {
       isLive: stb.isLive,
     });
+    const stbCol = stb.change30dUsdB > 2
+      ? THEME.TEXT_PRIMARY
+      : stb.change30dUsdB < -2
+        ? THEME.ALERT_RED_TEXT
+        : THEME.ACCENT_AMBER_HI;
     const stbInner = drawNostromoPanelFrame(
       ctx,
       { x: rect.x + col1W + gap + col2W + gap, y: botY, width: col3W, height: botH },
@@ -1521,29 +1867,74 @@ export class BtcPanelsRenderer {
         subtitle: '30D SUPPLY EXPANSION',
         badgeText: stbFresh.text,
         badgeTone: stb.expandingFlag ? 'live' : 'amber',
-        accentColor: stb.expandingFlag ? THEME.TEXT_PRIMARY : THEME.ALERT_RED_STROKE,
+        accentColor: stbCol,
         timeSec,
         ...this.helpOpts('t3_stablecoins', hoverEnabled, params.hoveredButtonId),
       }
     );
 
-    const wedgeH = Math.floor(stbInner.height * 0.62);
+    const topStbH = Math.floor(stbInner.height * 0.62);
+    const tankW = Math.max(92, Math.floor((stbInner.width - 5) * 0.42));
+    const scaleX = stbInner.x + tankW + 5;
+    const scaleW = Math.max(100, stbInner.width - tankW - 5);
     const stbFill = clamp01(0.5 + stb.change30dPct / 14);
     drawLunarFuelWedge(
       ctx,
-      { x: stbInner.x, y: stbInner.y, width: stbInner.width, height: wedgeH },
+      { x: stbInner.x, y: stbInner.y, width: tankW, height: topStbH },
       {
-        title: '30D MCAP DELTA',
+        title: 'DRY POWDER',
         fuelRatio: stbFill,
-        mainValue: `${formatBillions(stb.change30dUsdB, true)}`,
-        subValue: `${formatPct(stb.change30dPct, 1)} · TOT ${formatBillions(stb.totalMcapUsdB)}`,
-        accentColor: stb.expandingFlag ? THEME.TEXT_PRIMARY : THEME.ALERT_RED_TEXT,
+        mainValue: formatBillions(stb.totalMcapUsdB),
+        subValue: stb.expandingFlag ? 'EXPANDING' : 'CONTRACTING',
+        accentColor: stbCol,
         isCritical: stb.change30dUsdB < -2,
       }
     );
 
-    const stbSparkY = stbInner.y + wedgeH + 4;
-    const stbSparkH = Math.max(36, stbInner.height - wedgeH - 4);
+    // Calibrated Segmented 30D Flow Scale (-$10B <- $0 -> +$15B) right beside the Lunar Tank!
+    ctx.save();
+    ctx.fillStyle = 'rgba(2, 9, 5, 0.94)';
+    ctx.fillRect(scaleX, stbInner.y, scaleW, topStbH);
+    ctx.strokeStyle = 'rgba(28, 92, 49, 0.58)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(scaleX + 0.5, stbInner.y + 0.5, scaleW - 1, topStbH - 1);
+    ctx.restore();
+
+    const stbHdrH = 22;
+    this.drawInstrumentReadoutRow(
+      ctx,
+      { x: scaleX + 4, y: stbInner.y + 4, width: scaleW - 8, height: stbHdrH },
+      formatBillions(stb.change30dUsdB, true),
+      formatPct(stb.change30dPct, 1),
+      stbCol
+    );
+    const stbRailY = stbInner.y + stbHdrH + 10;
+    const stbRailH = Math.max(42, topStbH - stbHdrH - 14);
+    drawSegmentedZoneRail(
+      ctx,
+      { x: scaleX + 2, y: stbRailY, width: scaleW - 4, height: stbRailH },
+      {
+        value: stb.change30dUsdB,
+        minVal: -10,
+        maxVal: 15,
+        origin: 0,
+        zones: [
+          { from: -10, to: -2, color: THEME.ALERT_RED_TEXT, label: 'DRAIN' },
+          { from: -2, to: 2, color: THEME.ACCENT_AMBER_HI, label: 'FLAT' },
+          { from: 2, to: 15, color: THEME.TEXT_PRIMARY, label: 'EXPAND' },
+        ],
+        ticks: [
+          { val: -10, label: '-$10B' },
+          { val: -2, label: '-2B' },
+          { val: 0, label: '$0', emphasis: true },
+          { val: 2, label: '+2B' },
+          { val: 15, label: '+$15B' },
+        ],
+      }
+    );
+
+    const stbSparkY = stbInner.y + topStbH + 4;
+    const stbSparkH = Math.max(36, stbInner.height - topStbH - 4);
     drawSparklinePlot(
       ctx,
       { x: stbInner.x, y: stbSparkY, width: stbInner.width, height: stbSparkH },
@@ -1661,7 +2052,7 @@ export class BtcPanelsRenderer {
       { x: nlSideX, y: nlInner.y, width: nlSideW, height: thrustH },
       {
         title: 'LIQUIDITY IMPULSE',
-        maxAbs: 6,
+        maxAbs: 5,
         unitSuffix: '%',
         rows: [
           {
@@ -1811,7 +2202,7 @@ export class BtcPanelsRenderer {
       formatLeftAxis: (v) => v.toFixed(0),
     });
 
-    // Card (2) Bottom-Center: Bank Reserves (WRESBAL) Lunar-Lander Fuel Wedge
+    // Card (2) Bottom-Center: Bank Reserves Lunar-Lander Tank + Calibrated Vertical Scale ($2.5T -> $4.0T)
     const res = macroPlumbing.bankReserves;
     const resCritical = res.latestB < res.adequateFloorB;
     const resFresh = formatFreshnessBadge('WEEKLY_H41', res.asOfDateStr, macroPlumbing.lastUpdatedMs, {
@@ -1830,19 +2221,51 @@ export class BtcPanelsRenderer {
         ...this.helpOpts('t4_bank_reserves', hoverEnabled, params.hoveredButtonId),
       }
     );
-    // Map reserves smoothly from $2.0T (empty) -> $4.2T (full)
-    const resRatio = clamp01((res.latestB - 2000) / 2200);
-    drawLunarFuelWedge(ctx, resInner, {
-      title: 'FED WRESBAL BUFFER',
-      fuelRatio: resRatio,
-      mainValue: formatBillions(res.latestB),
-      subValue: `4W ${formatBillions(res.change4wB, true)} · ${resCritical ? 'SCARCE' : 'AMPLE'}`,
-      accentColor: resCritical ? THEME.ALERT_RED_TEXT : THEME.TEXT_PRIMARY,
-      isCritical: resCritical,
-      sparkline: res.history.slice(-30).map((p) => p.value),
-    });
+    const resTankW = Math.floor((resInner.width - 5) * 0.50);
+    const resScaleX = resInner.x + resTankW + 5;
+    const resScaleW = Math.max(96, resInner.width - resTankW - 5);
+    const resRatio = clamp01((res.latestB - 2500) / 1500);
+    drawLunarFuelWedge(
+      ctx,
+      { x: resInner.x, y: resInner.y, width: resTankW, height: resInner.height },
+      {
+        title: 'WRESBAL TANK',
+        fuelRatio: resRatio,
+        mainValue: formatBillions(res.latestB),
+        subValue: `4W ${formatBillions(res.change4wB, true)}`,
+        accentColor: resCritical ? THEME.ALERT_RED_TEXT : THEME.TEXT_PRIMARY,
+        isCritical: resCritical,
+        sparkline: res.history.slice(-30).map((p) => p.value),
+      }
+    );
+    drawCalibratedVerticalScale(
+      ctx,
+      { x: resScaleX, y: resInner.y, width: resScaleW, height: resInner.height },
+      {
+        title: 'RESERVE SCALE',
+        value: res.latestB / 1000,
+        minVal: 2.5,
+        maxVal: 4.0,
+        strata: [
+          { from: 2.5, to: 3.0, color: THEME.ALERT_RED_TEXT, label: 'SCARCE', hatched: true },
+          { from: 3.0, to: 3.2, color: THEME.ACCENT_AMBER_HI, label: 'TIGHT' },
+          { from: 3.2, to: 4.0, color: THEME.TEXT_PRIMARY, label: 'AMPLE' },
+        ],
+        ticks: [
+          { val: 4.0, label: '$4.0T' },
+          { val: 3.5, label: '$3.5T' },
+          { val: 3.2, label: '$3.2T' },
+          { val: 3.0, label: '$3.0T', emphasis: true },
+          { val: 2.5, label: '$2.5T' },
+        ],
+        valueText: formatBillions(res.latestB),
+        statusText: resCritical ? 'BELOW $3T FLOOR' : res.latestB < 3200 ? 'TIGHT BUFFER' : 'AMPLE BUFFER',
+        isAlarm: resCritical,
+        timeSec,
+      }
+    );
 
-    // Card (3) Bottom-Right: Funding Stress (SOFR − IORB) Vertical Lunar-Lander Altimeter
+    // Card (3) Bottom-Right: Funding Stress Segmented Pressure Column + Zoned 30D SOFR-IORB Scope
     const stress = macroPlumbing.fundingStress;
     const stressFresh = formatFreshnessBadge('DAILY', stress.asOfDateStr, macroPlumbing.lastUpdatedMs, {
       isLive: macroPlumbing.isLive,
@@ -1860,18 +2283,64 @@ export class BtcPanelsRenderer {
         ...this.helpOpts('t4_sofr_iorb', hoverEnabled, params.hoveredButtonId),
       }
     );
-    drawStressAltimeterTape(ctx, stressInner, {
-      title: 'SOFR − IORB SPREAD',
-      value: stress.spreadBps,
-      minVal: -12,
-      maxVal: 18,
-      dangerThreshold: 5,
-      dangerLabel: '+5 BP',
-      valueText: formatBps(stress.spreadBps, 1),
-      statusText: stress.dangerFlag ? 'REPO LIQUIDITY ALARM' : 'PLUMBING NOMINAL',
-      isAlarm: stress.dangerFlag,
-      timeSec,
-    });
+    const stressColW = Math.max(106, Math.floor((stressInner.width - 5) * 0.48));
+    const stressScopeX = stressInner.x + stressColW + 5;
+    const stressScopeW = Math.max(84, stressInner.width - stressColW - 5);
+    drawCalibratedVerticalScale(
+      ctx,
+      { x: stressInner.x, y: stressInner.y, width: stressColW, height: stressInner.height },
+      {
+        title: 'SOFR − IORB',
+        value: stress.spreadBps,
+        minVal: -5,
+        maxVal: 15,
+        strata: [
+          { from: -5, to: 0, color: THEME.TEXT_PRIMARY, label: 'CALM' },
+          { from: 0, to: 5, color: THEME.ACCENT_AMBER_HI, label: 'TIGHT' },
+          { from: 5, to: 15, color: THEME.ALERT_RED_TEXT, label: 'STRESS', hatched: true },
+        ],
+        ticks: [
+          { val: 15, label: '+15' },
+          { val: 10, label: '+10' },
+          { val: 5, label: '+5', emphasis: true },
+          { val: 2, label: '+2' },
+          { val: 0, label: '0' },
+          { val: -5, label: '-5' },
+        ],
+        valueText: formatBps(stress.spreadBps, 1),
+        statusText: stress.dangerFlag ? 'REPO ALARM' : stress.spreadBps > 0 ? 'TIGHT REPO' : 'CALM REPO',
+        isAlarm: stress.dangerFlag,
+        timeSec,
+      }
+    );
+
+    const stressTrendVals = (
+      stress.history30d && stress.history30d.length >= 2
+        ? stress.history30d.map((p) => p.spreadBps)
+        : stress.history.slice(-45).map((p) => p.spreadBps)
+    );
+    const stMin = Math.min(-5, ...stressTrendVals, stress.spreadBps);
+    const stMax = Math.max(10, ...stressTrendVals, stress.spreadBps);
+    drawZonedSparkline(
+      ctx,
+      { x: stressScopeX, y: stressInner.y, width: stressScopeW, height: stressInner.height },
+      {
+        values: stressTrendVals,
+        color: stress.dangerFlag ? THEME.ALERT_RED_TEXT : THEME.ACCENT_AMBER_HI,
+        labelLeft: '30D SPREAD',
+        labelRight: `${stress.sofrPct.toFixed(2)}%`,
+        minVal: stMin,
+        maxVal: stMax,
+        bands: [
+          { from: stMin, to: 0, fill: 'rgba(68, 255, 119, 0.11)' },
+          { from: 5, to: stMax, fill: 'rgba(255, 62, 48, 0.14)' },
+        ],
+        refLines: [
+          { val: 5, label: '+5BP', color: THEME.ALERT_RED_TEXT },
+          { val: 0, label: '0', color: THEME.TEXT_PRIMARY },
+        ],
+      }
+    );
   }
 
   // ===========================================================================
@@ -1916,7 +2385,7 @@ export class BtcPanelsRenderer {
       }
     );
 
-    const altW = Math.max(122, Math.min(168, Math.floor(hyInner.width * 0.30)));
+    const altW = Math.max(142, Math.min(188, Math.floor(hyInner.width * 0.32)));
     const hyChartW = Math.max(160, hyInner.width - altW - gap);
     drawMultiLineMacroScope(
       ctx,
@@ -1953,20 +2422,39 @@ export class BtcPanelsRenderer {
       }
     );
 
-    drawStressAltimeterTape(
+    drawCalibratedVerticalScale(
       ctx,
       { x: hyInner.x + hyChartW + gap, y: hyInner.y, width: altW, height: hyInner.height },
       {
-        title: 'CREDIT STRESS',
+        title: 'CREDIT STRATA',
         value: hy.latestBps,
-        minVal: 200,
-        maxVal: 700,
-        dangerThreshold: 450,
-        dangerLabel: '450 BP',
+        minVal: 250,
+        maxVal: 550,
+        strata: [
+          { from: 250, to: 300, color: THEME.TEXT_PRIMARY, label: 'CALM' },
+          { from: 300, to: 400, color: THEME.ACCENT_AMBER_HI, label: 'NORM' },
+          { from: 400, to: 450, color: '#FF8A3D', label: 'ELEV' },
+          { from: 450, to: 550, color: THEME.ALERT_RED_TEXT, label: 'CONTAG', hatched: true },
+        ],
+        ticks: [
+          { val: 550, label: '550' },
+          { val: 450, label: '450', emphasis: true },
+          { val: 400, label: '400' },
+          { val: 350, label: '350' },
+          { val: 300, label: '300' },
+          { val: 250, label: '250' },
+        ],
         valueText: `${Math.round(hy.latestBps)} bps`,
-        statusText: hy.contagionFlag ? 'CONTAGION RISK' : 'SPREADS CALM',
+        statusText: hy.contagionFlag ? 'CONTAGION TRIP' : 'SPREADS CALM',
         isAlarm: hy.contagionFlag,
         timeSec,
+        velocityBar: {
+          label: '4W Δ (+50)',
+          value: Math.max(0, hy.delta4wBps),
+          maxVal: 70,
+          tripwireVal: 50,
+          valueText: formatBps(hy.delta4wBps),
+        },
       }
     );
 
@@ -2843,6 +3331,43 @@ export class BtcPanelsRenderer {
     const w = Math.ceil(ctx.measureText(label).width) + 18;
     ctx.restore();
     return Math.max(minW, w);
+  }
+
+  private drawInstrumentReadoutRow(
+    ctx: CanvasRenderingContext2D,
+    rect: ViewportRect,
+    valueText: string,
+    badgeText: string,
+    accentCol: string,
+    badgeCol?: string
+  ): void {
+    const bCol = badgeCol ?? accentCol;
+    const midY = rect.y + rect.height * 0.5;
+    ctx.save();
+    ctx.font = font('micro', 12);
+    const pillW = Math.min(Math.floor(rect.width * 0.62), Math.ceil(ctx.measureText(badgeText).width) + 14);
+    const pillH = Math.min(20, Math.max(16, rect.height - 2));
+    const px = rect.x + rect.width - pillW;
+    const py = Math.round(midY - pillH * 0.5);
+
+    ctx.fillStyle = 'rgba(4, 14, 9, 0.94)';
+    ctx.fillRect(px, py, pillW, pillH);
+    ctx.strokeStyle = bCol;
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = 1.1;
+    ctx.strokeRect(px + 0.5, py + 0.5, pillW - 1, pillH - 1);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = bCol;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawEllipsizedText(ctx, badgeText, px + pillW * 0.5, midY + 0.5, pillW - 8);
+
+    ctx.font = font('display', rect.height >= 24 ? 16 : 14);
+    ctx.fillStyle = accentCol;
+    ctx.textAlign = 'left';
+    drawEllipsizedText(ctx, valueText, rect.x + 2, midY + 0.5, Math.max(44, px - rect.x - 8));
+    ctx.restore();
   }
 
   private drawStatusStripBar(

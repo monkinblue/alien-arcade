@@ -876,9 +876,13 @@ export function drawLowerOscillatorChart(
     ctx.fillStyle = 'rgba(255, 68, 56, 0.10)';
     ctx.fillRect(plotRect.x, yAt(maxV), plotRect.width, yAt(3.0) - yAt(maxV));
   } else if (props.mode === 'STH_SOPR') {
-    // Highlight STH dip-buy support corridor around 0.985–1.015
-    ctx.fillStyle = 'rgba(68, 255, 119, 0.08)';
-    ctx.fillRect(plotRect.x, yAt(1.015), plotRect.width, yAt(0.985) - yAt(1.015));
+    // Cowen-style STH-SOPR translucent regime bands: <0.95 cyan loss selling | 0.985..1.015 green dip-buy | >1.05 amber profit taking
+    ctx.fillStyle = 'rgba(76, 238, 255, 0.11)';
+    ctx.fillRect(plotRect.x, yAt(0.95), plotRect.width, Math.max(0, yAt(minV) - yAt(0.95)));
+    ctx.fillStyle = 'rgba(68, 255, 119, 0.09)';
+    ctx.fillRect(plotRect.x, yAt(1.015), plotRect.width, Math.max(0, yAt(0.985) - yAt(1.015)));
+    ctx.fillStyle = 'rgba(255, 176, 0, 0.11)';
+    ctx.fillRect(plotRect.x, yAt(maxV), plotRect.width, Math.max(0, yAt(1.05) - yAt(maxV)));
   }
 
   // Reference lines & right-axis tick labels
@@ -1911,5 +1915,798 @@ export function drawSparklinePlot(
   ctx.arc(xAt(valid.length - 1), yAt(valid[valid.length - 1]), 2.2, 0, Math.PI * 2);
   ctx.fill();
 
+  ctx.restore();
+}
+
+// =============================================================================
+// 6. ZONED MINI OSCILLOSCOPE SPARKLINE (30D FUNDING, 30D OI, 1Y MVRV, 30D SOFR-IORB)
+// =============================================================================
+
+export interface ZonedSparklineBand {
+  from: number;
+  to: number;
+  fill: string;
+}
+
+export interface ZonedSparklineRefLine {
+  val: number;
+  label: string;
+  color: string;
+  dash?: number[];
+}
+
+export interface ZonedSparklineProps {
+  values: readonly number[];
+  color: string;
+  labelLeft?: string;
+  labelRight?: string;
+  rightColor?: string;
+  minVal?: number;
+  maxVal?: number;
+  bands?: readonly ZonedSparklineBand[];
+  refLines?: readonly ZonedSparklineRefLine[];
+  fillArea?: boolean;
+  /** Optional subtle cue when a live session buffer has < 3 ticks so plot never looks blank */
+  sessionTrackingCue?: string;
+}
+
+export function drawZonedSparkline(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: ZonedSparklineProps
+): void {
+  ctx.save();
+  ctx.fillStyle = '#020805';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  const hasHdr = Boolean(props.labelLeft || props.labelRight);
+  const topH = hasHdr ? 16 : 4;
+  if (hasHdr) {
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    if (props.labelLeft) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = THEME.TEXT_MUTED;
+      drawEllipsizedText(ctx, props.labelLeft, rect.x + 5, rect.y + 8, rect.width * 0.58);
+    }
+    if (props.labelRight) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = props.rightColor ?? props.color;
+      drawEllipsizedText(ctx, props.labelRight, rect.x + rect.width - 5, rect.y + 8, rect.width * 0.44);
+    }
+  }
+
+  const valid = props.values.filter((v) => Number.isFinite(v));
+  const hasRefLabels = Boolean(props.refLines && props.refLines.some((r) => Boolean(r.label)));
+  let rightPad = 4;
+  if (hasRefLabels && props.refLines) {
+    ctx.font = font('micro', 12);
+    let maxW = 0;
+    for (const rl of props.refLines) {
+      if (!rl.label) continue;
+      const w = Math.ceil(ctx.measureText(rl.label).width);
+      if (w > maxW) maxW = w;
+    }
+    rightPad = Math.min(Math.floor(rect.width * 0.34), Math.max(38, maxW + 8));
+  }
+
+  const plotX = rect.x + 4;
+  const plotY = rect.y + topH;
+  const plotW = Math.max(24, rect.width - 4 - rightPad);
+  const plotH = Math.max(18, rect.height - topH - 4);
+
+  if (valid.length < 2) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SYNCING SERIES...', plotX + plotW * 0.5, plotY + plotH * 0.5);
+    ctx.restore();
+    return;
+  }
+
+  let lo = props.minVal !== undefined ? props.minVal : Infinity;
+  let hi = props.maxVal !== undefined ? props.maxVal : -Infinity;
+  for (const v of valid) {
+    if (props.minVal === undefined && v < lo) lo = v;
+    if (props.maxVal === undefined && v > hi) hi = v;
+  }
+  if (props.refLines) {
+    for (const rl of props.refLines) {
+      if (props.minVal === undefined) lo = Math.min(lo, rl.val);
+      if (props.maxVal === undefined) hi = Math.max(hi, rl.val);
+    }
+  }
+  const span = Math.max(1e-4, hi - lo);
+  const yMin = props.minVal !== undefined ? props.minVal : lo - span * 0.12;
+  const yMax = props.maxVal !== undefined ? props.maxVal : hi + span * 0.12;
+
+  const xAt = (i: number) => plotX + (i / (valid.length - 1)) * plotW;
+  const yAt = (v: number) => {
+    const c = Math.max(yMin, Math.min(yMax, v));
+    return plotY + plotH * (1 - (c - yMin) / Math.max(1e-6, yMax - yMin));
+  };
+
+  // Clipped interior: translucent regime bands + dashed lines + vector curve
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotX, plotY, plotW, plotH);
+  ctx.clip();
+
+  if (props.bands) {
+    for (const b of props.bands) {
+      const yTop = yAt(Math.max(b.from, b.to));
+      const yBot = yAt(Math.min(b.from, b.to));
+      ctx.fillStyle = b.fill;
+      ctx.fillRect(plotX, yTop, plotW, Math.max(0, yBot - yTop));
+    }
+  }
+
+  if (props.refLines) {
+    for (const rl of props.refLines) {
+      const ry = Math.round(yAt(rl.val)) + 0.5;
+      if (ry < plotY || ry > plotY + plotH) continue;
+      ctx.strokeStyle = rl.color;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash(rl.dash ?? [3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(plotX, ry);
+      ctx.lineTo(plotX + plotW, ry);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  if (props.fillArea !== false) {
+    const grad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
+    grad.addColorStop(0, props.color);
+    grad.addColorStop(1, 'rgba(2, 8, 5, 0)');
+    ctx.save();
+    ctx.globalAlpha = 0.20;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(xAt(0), plotY + plotH);
+    for (let i = 0; i < valid.length; i++) {
+      ctx.lineTo(xAt(i), yAt(valid[i]));
+    }
+    ctx.lineTo(xAt(valid.length - 1), plotY + plotH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = props.color;
+  ctx.lineWidth = 1.65;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  for (let i = 0; i < valid.length; i++) {
+    const px = xAt(i);
+    const py = yAt(valid[i]);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(xAt(valid.length - 1) - 1, yAt(valid[valid.length - 1]), 2.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (props.sessionTrackingCue) {
+    const liveY = yAt(valid[valid.length - 1]);
+    ctx.strokeStyle = props.color;
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = 1.1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(plotX, Math.round(liveY) + 0.5);
+    ctx.lineTo(plotX + plotW, Math.round(liveY) + 0.5);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+
+    ctx.font = font('micro', 12);
+    const cueW = Math.min(plotW - 8, Math.ceil(ctx.measureText(props.sessionTrackingCue).width) + 12);
+    const cueX = plotX + Math.round((plotW - cueW) * 0.5);
+    const cueY = plotY + Math.max(3, Math.round((plotH - 16) * 0.5));
+    ctx.fillStyle = 'rgba(2, 10, 6, 0.88)';
+    ctx.fillRect(cueX, cueY, cueW, 16);
+    ctx.strokeStyle = props.color;
+    ctx.globalAlpha = 0.55;
+    ctx.strokeRect(cueX + 0.5, cueY + 0.5, cueW - 1, 15);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = THEME.TEXT_SECONDARY;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawEllipsizedText(ctx, props.sessionTrackingCue, cueX + cueW * 0.5, cueY + 8.5, cueW - 8);
+  }
+  ctx.restore();
+
+  // Plot frame border
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(plotX + 0.5, plotY + 0.5, plotW - 1, plotH - 1);
+
+  // Right-axis threshold labels (anti-collision spaced!)
+  if (hasRefLabels && props.refLines) {
+    const sortedRefs = [...props.refLines]
+      .filter((r) => Boolean(r.label))
+      .map((r) => ({ ...r, py: yAt(r.val) }))
+      .sort((a, b) => a.py - b.py);
+    let lastY = -Infinity;
+    ctx.font = font('micro', 12);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const rl of sortedRefs) {
+      let drawY = Math.max(plotY + 6, Math.min(plotY + plotH - 6, rl.py));
+      if (drawY - lastY < 13) drawY = Math.min(plotY + plotH - 5, lastY + 13);
+      if (drawY - lastY < 11) continue;
+      lastY = drawY;
+      ctx.fillStyle = rl.color;
+      drawEllipsizedText(ctx, rl.label, plotX + plotW + 3, drawY, Math.max(24, rightPad - 4));
+    }
+  }
+
+  ctx.restore();
+}
+
+// =============================================================================
+// 7. SIGNED NET-FLOW MINI HISTOGRAM (TAB 3: 90D COLD STORAGE NET FLOWS)
+// =============================================================================
+
+export interface SignedHistogramProps {
+  values: readonly number[];
+  labelLeft?: string;
+  labelRight?: string;
+  positiveColor?: string;
+  negativeColor?: string;
+}
+
+export function drawSignedHistogram(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: SignedHistogramProps
+): void {
+  const posCol = props.positiveColor ?? THEME.TEXT_PRIMARY;
+  const negCol = props.negativeColor ?? THEME.ALERT_RED_TEXT;
+
+  ctx.save();
+  ctx.fillStyle = '#020805';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  const hasHdr = Boolean(props.labelLeft || props.labelRight);
+  const topH = hasHdr ? 16 : 4;
+  if (hasHdr) {
+    ctx.font = font('micro', 12);
+    ctx.textBaseline = 'middle';
+    if (props.labelLeft) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = THEME.TEXT_MUTED;
+      drawEllipsizedText(ctx, props.labelLeft, rect.x + 5, rect.y + 8, rect.width * 0.60);
+    }
+    if (props.labelRight) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = THEME.TEXT_BRIGHT;
+      drawEllipsizedText(ctx, props.labelRight, rect.x + rect.width - 5, rect.y + 8, rect.width * 0.42);
+    }
+  }
+
+  const valid = props.values.filter((v) => Number.isFinite(v));
+  const plotX = rect.x + 4;
+  const plotY = rect.y + topH;
+  const plotW = Math.max(24, rect.width - 8);
+  const plotH = Math.max(18, rect.height - topH - 4);
+
+  if (valid.length < 2) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SYNCING FLOWS...', plotX + plotW * 0.5, plotY + plotH * 0.5);
+    ctx.restore();
+    return;
+  }
+
+  // Downsample cleanly to crisp vertical bars (~36 bars max so each bar is readable)
+  const targetBars = Math.min(valid.length, Math.max(12, Math.floor(plotW / 5)));
+  const sampled: number[] = [];
+  if (valid.length <= targetBars) {
+    sampled.push(...valid);
+  } else {
+    for (let i = 0; i < targetBars; i++) {
+      const idx = Math.min(valid.length - 1, Math.round((i / (targetBars - 1)) * (valid.length - 1)));
+      sampled.push(valid[idx]);
+    }
+  }
+
+  let maxAbs = 1;
+  for (const v of sampled) {
+    if (Math.abs(v) > maxAbs) maxAbs = Math.abs(v);
+  }
+  const yMin = -maxAbs * 1.08;
+  const yMax = maxAbs * 1.08;
+  const yAt = (v: number) => plotY + plotH * (1 - (v - yMin) / (yMax - yMin));
+  const zeroY = yAt(0);
+
+  // Subtle top green / bottom red background strata
+  ctx.fillStyle = 'rgba(68, 255, 119, 0.05)';
+  ctx.fillRect(plotX, plotY, plotW, Math.max(0, zeroY - plotY));
+  ctx.fillStyle = 'rgba(255, 68, 56, 0.05)';
+  ctx.fillRect(plotX, zeroY, plotW, Math.max(0, plotY + plotH - zeroY));
+
+  const step = plotW / sampled.length;
+  const bw = Math.max(1.5, step - 1.4);
+  for (let i = 0; i < sampled.length; i++) {
+    const v = sampled[i];
+    const bx = plotX + i * step + 0.5;
+    const by = yAt(v);
+    const top = Math.min(zeroY, by);
+    const h = Math.max(1.5, Math.abs(by - zeroY));
+    ctx.fillStyle = v >= 0 ? posCol : negCol;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(bx, top, bw, h);
+  }
+  ctx.globalAlpha = 1;
+
+  // Crisp zero datum
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(plotX, Math.round(zeroY) + 0.5);
+  ctx.lineTo(plotX + plotW, Math.round(zeroY) + 0.5);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// =============================================================================
+// 8. LIVE 30D DERIBIT VOLATILITY SMILE OSCILLOSCOPE (TAB 2B: 25Δ PUT-CALL SKEW)
+// =============================================================================
+
+export interface VolSmileChartProps {
+  call10dIv: number | null;
+  call25dIv: number | null;
+  atmIv: number | null;
+  put25dIv: number | null;
+  put10dIv: number | null;
+  skew25d: number | null;
+  timeSec: number;
+}
+
+export function drawVolSmileChart(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: VolSmileChartProps
+): void {
+  ctx.save();
+  ctx.fillStyle = '#020805';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  const skew = safeNum(props.skew25d, 0);
+  const atmBase = safeNum(props.atmIv, 52);
+  // Synthesize smooth fallback smile only if live wing IVs are temporarily unavailable during boot
+  const rawPts: Array<{ label: string; iv: number | null; isKey?: boolean }> = [
+    {
+      label: '10ΔC',
+      iv: props.call10dIv ?? (props.atmIv !== null ? Math.max(15, atmBase - skew * 0.7 + 4.5) : null),
+    },
+    {
+      label: '25ΔC',
+      iv: props.call25dIv ?? (props.atmIv !== null ? Math.max(15, atmBase - skew * 0.45 + 1.2) : null),
+      isKey: true,
+    },
+    {
+      label: 'ATM',
+      iv: props.atmIv,
+      isKey: true,
+    },
+    {
+      label: '25ΔP',
+      iv: props.put25dIv ?? (props.atmIv !== null ? Math.max(15, atmBase + skew * 0.55 + 1.2) : null),
+      isKey: true,
+    },
+    {
+      label: '10ΔP',
+      iv: props.put10dIv ?? (props.atmIv !== null ? Math.max(15, atmBase + skew * 0.95 + 5.0) : null),
+    },
+  ];
+
+  const valid = rawPts.filter((p): p is { label: string; iv: number; isKey?: boolean } => p.iv !== null && Number.isFinite(p.iv));
+  if (valid.length < 3) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SYNCING DERIBIT 30D SMILE...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    ctx.restore();
+    return;
+  }
+
+  const skewCol = skew >= 8 ? THEME.ALERT_RED_TEXT : skew >= 3 ? THEME.ACCENT_AMBER_HI : skew <= -4 ? THEME.ACCENT_CYAN : THEME.TEXT_PRIMARY;
+
+  // Top live callout strip: 25ΔC vs 25ΔP -> SKEW +XX.Xv
+  const topH = 18;
+  const botH = 16;
+  const rightPad = 38;
+  const leftPad = 8;
+  const plotX = rect.x + leftPad;
+  const plotY = rect.y + topH;
+  const plotW = Math.max(60, rect.width - leftPad - rightPad);
+  const plotH = Math.max(36, rect.height - topH - botH);
+
+  const c25 = rawPts[1].iv;
+  const p25 = rawPts[3].iv;
+  ctx.font = font('micro', 12);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = THEME.TEXT_SECONDARY;
+  const wingsTxt =
+    c25 !== null && p25 !== null
+      ? `25ΔC ${c25.toFixed(0)}% · 25ΔP ${p25.toFixed(0)}%`
+      : '30D VOLATILITY SMILE';
+  drawEllipsizedText(ctx, wingsTxt, plotX, rect.y + 9, rect.width * 0.58);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = skewCol;
+  const skewTxt = props.skew25d !== null ? `SKEW ${skew >= 0 ? '+' : ''}${skew.toFixed(1)}v` : 'SKEW --';
+  drawEllipsizedText(ctx, skewTxt, rect.x + rect.width - 6, rect.y + 9, rect.width * 0.42);
+
+  // Y bounds
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of valid) {
+    if (p.iv < lo) lo = p.iv;
+    if (p.iv > hi) hi = p.iv;
+  }
+  const span = Math.max(8, hi - lo);
+  const yMin = Math.max(5, lo - span * 0.22);
+  const yMax = hi + span * 0.26;
+
+  const xAtIdx = (idx: number) => plotX + (idx / (rawPts.length - 1)) * plotW;
+  const yAt = (iv: number) => plotY + plotH * (1 - (iv - yMin) / Math.max(1e-4, yMax - yMin));
+
+  // Right Y-axis IV% ticks
+  const yTicks = generateLinearTicks(yMin, yMax, 3);
+  let lastTickY = Infinity;
+  ctx.font = font('micro', 12);
+  ctx.textAlign = 'left';
+  for (const tv of yTicks) {
+    const py = yAt(tv);
+    if (py < plotY + 5 || py > plotY + plotH - 5 || Math.abs(py - lastTickY) < 16) continue;
+    lastTickY = py;
+    ctx.strokeStyle = 'rgba(28, 92, 49, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(plotX, Math.round(py) + 0.5);
+    ctx.lineTo(plotX + plotW, Math.round(py) + 0.5);
+    ctx.stroke();
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.fillText(`${Math.round(tv)}%`, plotX + plotW + 4, py);
+  }
+
+  // Build valid plotted coordinates
+  const coords: Array<{ idx: number; x: number; y: number; iv: number; label: string; isKey?: boolean }> = [];
+  rawPts.forEach((p, idx) => {
+    if (p.iv !== null && Number.isFinite(p.iv)) {
+      coords.push({ idx, x: xAtIdx(idx), y: yAt(p.iv), iv: p.iv, label: p.label, isKey: p.isKey });
+    }
+  });
+
+  // Dashed horizontal ATM symmetry hairline + translucent asymmetry fill under higher wing!
+  const atmPt = coords.find((c) => c.label === 'ATM');
+  if (atmPt) {
+    const atmY = atmPt.y;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotX, plotY, plotW, plotH);
+    ctx.clip();
+
+    // Shade Put wing vs ATM (right half) and Call wing vs ATM (left half)
+    const rightCoords = coords.filter((c) => c.idx >= 2);
+    const leftCoords = coords.filter((c) => c.idx <= 2);
+
+    if (rightCoords.length >= 2) {
+      ctx.fillStyle = skew >= 0 ? 'rgba(255, 118, 56, 0.22)' : 'rgba(68, 255, 119, 0.12)';
+      ctx.beginPath();
+      ctx.moveTo(rightCoords[0].x, atmY);
+      for (const c of rightCoords) ctx.lineTo(c.x, c.y);
+      ctx.lineTo(rightCoords[rightCoords.length - 1].x, atmY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (leftCoords.length >= 2) {
+      ctx.fillStyle = skew < 0 ? 'rgba(76, 238, 255, 0.22)' : 'rgba(76, 238, 255, 0.10)';
+      ctx.beginPath();
+      ctx.moveTo(leftCoords[0].x, atmY);
+      for (const c of leftCoords) ctx.lineTo(c.x, c.y);
+      ctx.lineTo(leftCoords[leftCoords.length - 1].x, atmY);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Dashed ATM horizontal symmetry hairline
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 1.1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(plotX, Math.round(atmY) + 0.5);
+    ctx.lineTo(plotX + plotW, Math.round(atmY) + 0.5);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Vertical ATM centerline
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.beginPath();
+    ctx.moveTo(Math.round(atmPt.x) + 0.5, plotY);
+    ctx.lineTo(Math.round(atmPt.x) + 0.5, plotY + plotH);
+    ctx.stroke();
+
+    // Glowing curve halo + crisp trace
+    ctx.strokeStyle = skewCol;
+    ctx.globalAlpha = 0.30;
+    ctx.lineWidth = 4.6;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    coords.forEach((c, i) => (i === 0 ? ctx.moveTo(c.x, c.y) : ctx.lineTo(c.x, c.y)));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = '#E8FFF0';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    coords.forEach((c, i) => (i === 0 ? ctx.moveTo(c.x, c.y) : ctx.lineTo(c.x, c.y)));
+    ctx.stroke();
+
+    // Wing bias cue inside plot corner
+    ctx.font = font('micro', 12);
+    ctx.textAlign = skew >= 0 ? 'right' : 'left';
+    ctx.fillStyle = skewCol;
+    const biasTag = skew >= 6 ? 'PUT FEAR ▲' : skew <= -3 ? '▲ CALL FOMO' : 'SYMMETRIC';
+    ctx.fillText(biasTag, skew >= 0 ? plotX + plotW - 4 : plotX + 4, plotY + 10);
+
+    ctx.restore();
+  }
+
+  // Nodes + X-axis delta labels
+  const pulse = 0.5 + 0.5 * Math.sin(props.timeSec * 4.5);
+  for (const c of coords) {
+    const nodeCol = c.idx > 2 ? THEME.ACCENT_AMBER_HI : c.idx < 2 ? THEME.ACCENT_CYAN : '#FFFFFF';
+    ctx.fillStyle = nodeCol;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, c.isKey ? 3.8 + pulse * 0.7 : 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#020805';
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // X-axis strike delta ticks
+    ctx.font = font('micro', 12);
+    ctx.textAlign = c.idx === 0 ? 'left' : c.idx === rawPts.length - 1 ? 'right' : 'center';
+    ctx.fillStyle = c.isKey ? THEME.TEXT_BRIGHT : THEME.TEXT_MUTED;
+    ctx.fillText(c.label, c.x, plotY + plotH + 9);
+  }
+
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(plotX + 0.5, plotY + 0.5, plotW - 1, plotH - 1);
+  ctx.restore();
+}
+
+// =============================================================================
+// 9. LIVE MULTI-EXPIRY DERIBIT IV TERM STRUCTURE CURVE (TAB 2B: 7D -> 90D)
+// =============================================================================
+
+export interface IvTermCurvePoint {
+  tenorDays: number;
+  label: string;
+  ivPct: number;
+}
+
+export interface IvTermCurveChartProps {
+  curve: readonly IvTermCurvePoint[];
+  iv7d: number | null;
+  iv30d: number | null;
+  spreadPct: number | null;
+  timeSec: number;
+}
+
+export function drawIvTermCurveChart(
+  ctx: CanvasRenderingContext2D,
+  rect: ViewportRect,
+  props: IvTermCurveChartProps
+): void {
+  ctx.save();
+  ctx.fillStyle = '#020805';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = THEME.BORDER_SUBTLE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+
+  // Use live curve or fall back to 7D/30D anchor points if fewer than 2 points arrived
+  const pts: IvTermCurvePoint[] =
+    props.curve.length >= 2
+      ? [...props.curve]
+      : props.iv7d !== null && props.iv30d !== null
+        ? [
+            { tenorDays: 7, label: '7D', ivPct: props.iv7d },
+            { tenorDays: 30, label: '30D', ivPct: props.iv30d },
+          ]
+        : [];
+
+  if (pts.length < 2) {
+    ctx.font = font('micro', 12);
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SYNCING DERIBIT IV CURVE...', rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    ctx.restore();
+    return;
+  }
+
+  const spread = props.spreadPct ?? (props.iv7d !== null && props.iv30d !== null ? props.iv7d - props.iv30d : pts[0].ivPct - pts[pts.length - 1].ivPct);
+  const isBackward = spread > 0.5;
+  const slopeCol = isBackward ? THEME.ACCENT_CYAN : THEME.TEXT_PRIMARY;
+
+  const topH = 18;
+  const botH = 16;
+  const rightPad = 38;
+  const leftPad = 8;
+  const plotX = rect.x + leftPad;
+  const plotY = rect.y + topH;
+  const plotW = Math.max(60, rect.width - leftPad - rightPad);
+  const plotH = Math.max(36, rect.height - topH - botH);
+
+  // Header summary strip (adaptive compact text at 1024x720 so left/right NEVER touch!)
+  const compactHdr = rect.width < 325;
+  ctx.font = font('micro', 12);
+  ctx.textBaseline = 'middle';
+  const hdrRight = isBackward
+    ? compactHdr
+      ? `▼ ${spread >= 0 ? '+' : ''}${spread.toFixed(1)}v`
+      : `▼ BACKWARD ${spread >= 0 ? '+' : ''}${spread.toFixed(1)}v`
+    : compactHdr
+      ? `▲ ${spread.toFixed(1)}v`
+      : `▲ CONTANGO ${spread.toFixed(1)}v`;
+  const rightW = Math.min(Math.floor(rect.width * 0.45), Math.ceil(ctx.measureText(hdrRight).width) + 6);
+  const leftMaxW = Math.max(60, rect.width - rightW - leftPad - 10);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = THEME.TEXT_BRIGHT;
+  const hdrLeft =
+    props.iv7d !== null && props.iv30d !== null
+      ? compactHdr
+        ? `7D ${props.iv7d.toFixed(1)}% / 30D ${props.iv30d.toFixed(1)}%`
+        : `7D ${props.iv7d.toFixed(1)}% vs 30D ${props.iv30d.toFixed(1)}%`
+      : 'IV TERM STRUCTURE';
+  drawEllipsizedText(ctx, hdrLeft, plotX, rect.y + 9, leftMaxW);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = slopeCol;
+  drawEllipsizedText(ctx, hdrRight, rect.x + rect.width - 6, rect.y + 9, rightW);
+
+  // Bounds
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of pts) {
+    if (p.ivPct < lo) lo = p.ivPct;
+    if (p.ivPct > hi) hi = p.ivPct;
+  }
+  const span = Math.max(6, hi - lo);
+  const yMin = Math.max(5, lo - span * 0.22);
+  const yMax = hi + span * 0.25;
+
+  const xAtIdx = (i: number) => plotX + (i / Math.max(1, pts.length - 1)) * plotW;
+  const yAt = (iv: number) => plotY + plotH * (1 - (iv - yMin) / Math.max(1e-4, yMax - yMin));
+
+  // Right Y-axis ticks
+  const yTicks = generateLinearTicks(yMin, yMax, 3);
+  let lastY = Infinity;
+  ctx.font = font('micro', 12);
+  ctx.textAlign = 'left';
+  for (const tv of yTicks) {
+    const py = yAt(tv);
+    if (py < plotY + 5 || py > plotY + plotH - 5 || Math.abs(py - lastY) < 16) continue;
+    lastY = py;
+    ctx.strokeStyle = 'rgba(28, 92, 49, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(plotX, Math.round(py) + 0.5);
+    ctx.lineTo(plotX + plotW, Math.round(py) + 0.5);
+    ctx.stroke();
+    ctx.fillStyle = THEME.TEXT_MUTED;
+    ctx.fillText(`${Math.round(tv)}%`, plotX + plotW + 4, py);
+  }
+
+  // Highlighted 7D -> 30D slope wedge!
+  const idx7 = pts.findIndex((p) => p.tenorDays === 7);
+  const idx30 = pts.findIndex((p) => p.tenorDays === 30);
+  const wStart = idx7 >= 0 ? idx7 : 0;
+  const wEnd = idx30 > wStart ? idx30 : Math.min(pts.length - 1, wStart + 1);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotX, plotY, plotW, plotH);
+  ctx.clip();
+
+  // Translucent wedge fill between 7D & 30D tenors
+  ctx.fillStyle = isBackward ? 'rgba(76, 238, 255, 0.22)' : 'rgba(68, 255, 119, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(xAtIdx(wStart), plotY + plotH);
+  for (let i = wStart; i <= wEnd; i++) {
+    ctx.lineTo(xAtIdx(i), yAt(pts[i].ivPct));
+  }
+  ctx.lineTo(xAtIdx(wEnd), plotY + plotH);
+  ctx.closePath();
+  ctx.fill();
+
+  // Dashed horizontal reference line from 30D anchor back to 7D to visually accentuate inversion/contango!
+  const y30 = yAt(pts[wEnd].ivPct);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.40)';
+  ctx.lineWidth = 1.1;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.moveTo(plotX, Math.round(y30) + 0.5);
+  ctx.lineTo(plotX + plotW, Math.round(y30) + 0.5);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Outer phosphor glow + crisp curve
+  ctx.strokeStyle = slopeCol;
+  ctx.globalAlpha = 0.30;
+  ctx.lineWidth = 4.6;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(xAtIdx(i), yAt(p.ivPct)) : ctx.lineTo(xAtIdx(i), yAt(p.ivPct))));
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(xAtIdx(i), yAt(p.ivPct)) : ctx.lineTo(xAtIdx(i), yAt(p.ivPct))));
+  ctx.stroke();
+
+  // Inline slope callout inside plot
+  ctx.font = font('micro', 12);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = isBackward ? THEME.ACCENT_CYAN : THEME.TEXT_PRIMARY;
+  ctx.fillText(isBackward ? 'INVERTED · FLUSH' : 'NORMAL CONTANGO', plotX + plotW - 4, plotY + 10);
+
+  ctx.restore();
+
+  // Tenor nodes + X-axis labels
+  const pulse = 0.5 + 0.5 * Math.sin(props.timeSec * 4.5);
+  pts.forEach((p, i) => {
+    const px = xAtIdx(i);
+    const py = yAt(p.ivPct);
+    const isAnchor = i === wStart || i === wEnd;
+    ctx.fillStyle = isAnchor ? slopeCol : THEME.ACCENT_AMBER_HI;
+    ctx.beginPath();
+    ctx.arc(px, py, isAnchor ? 4.0 + pulse * 0.8 : 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#020805';
+    ctx.beginPath();
+    ctx.arc(px, py, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = font('micro', 12);
+    ctx.textAlign = i === 0 ? 'left' : i === pts.length - 1 ? 'right' : 'center';
+    ctx.fillStyle = isAnchor ? THEME.TEXT_BRIGHT : THEME.TEXT_MUTED;
+    ctx.fillText(p.label, px, plotY + plotH + 9);
+  });
+
+  ctx.strokeStyle = 'rgba(28, 92, 49, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(plotX + 0.5, plotY + 0.5, plotW - 1, plotH - 1);
   ctx.restore();
 }
